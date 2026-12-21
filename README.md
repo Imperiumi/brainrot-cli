@@ -266,7 +266,7 @@ per platform, pick a method and run **Test & Save login**:
 | method | yt-dlp flag | notes |
 |---|---|---|
 | no login | — | anonymous / public feeds |
-| browser cookies | `--cookies-from-browser <browser>` | firefox, chrome, chromium, brave, edge, zen — reads cookies from your local browser profile (log in to the site there first) |
+| browser cookies | `--cookies-from-browser <browser>` | firefox, floorp, zen, chrome, chromium, brave, edge — reads cookies from your local browser profile (log in to the site there first) |
 | cookies.txt file | `--cookies <path>` | Netscape-format cookie jar |
 | username + password | `--username` / `--password` | TikTok / Instagram; masked on screen |
 
@@ -356,7 +356,7 @@ install.ps1    windows installer (winget deps + build + install)
 cargo test
 ```
 
-51 unit tests cover text-store loading/overlay/fallback/placeholders, audio
+54 unit tests cover text-store loading/overlay/fallback/placeholders, audio
 format selection / IPC path / header joining / mute state / volume clamping, URL
 building, feed JSON parsing (including malformed input), width/ellipsize/wrap,
 cell diffing and wide-char overwrite, half-block blitting, sim

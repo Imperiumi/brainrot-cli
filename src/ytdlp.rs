@@ -57,7 +57,7 @@ pub fn auth_args(method: &LoginMethod) -> Vec<String> {
     match method {
         LoginMethod::None => Vec::new(),
         LoginMethod::Browser { browser } => {
-            vec!["--cookies-from-browser".to_string(), browser.clone()]
+            vec!["--cookies-from-browser".to_string(), browser_spec(browser)]
         }
         LoginMethod::CookiesFile { path } => {
             vec!["--cookies".to_string(), expand_tilde(path)]
@@ -72,15 +72,138 @@ pub fn auth_args(method: &LoginMethod) -> Vec<String> {
 }
 
 /// Common yt-dlp flags. `--ignore-config` keeps a user's yt-dlp.conf from
-/// changing output shape. YouTube needs a JS runtime to solve challenges; node
-/// is wired in when present.
+/// changing output shape. YouTube needs a JS runtime plus the EJS challenge
+/// solver to unlock stream formats; without the solver yt-dlp reports the reel
+/// as bot-gated or unavailable. Node is wired in when present.
 pub fn base_args() -> Vec<String> {
-    let mut v = vec!["--ignore-config".to_string(), "--no-warnings".to_string()];
+    let mut v = vec![
+        "--ignore-config".to_string(),
+        "--no-warnings".to_string(),
+        "--remote-components".to_string(),
+        "ejs:github".to_string(),
+    ];
     if has("node") {
         v.push("--js-runtimes".to_string());
         v.push("node".to_string());
     }
     v
+}
+
+/// Browsers yt-dlp can read cookies from by name.
+const NATIVE_BROWSERS: [&str; 9] = [
+    "brave", "chrome", "chromium", "edge", "firefox", "opera", "safari", "vivaldi", "whale",
+];
+
+/// Firefox forks yt-dlp does not know by name, with the data directories they
+/// use under the platform's config dir (Linux XDG, macOS Application Support,
+/// Windows %APPDATA%).
+const FORK_BROWSERS: [(&str, &[&str]); 4] = [
+    ("floorp", &["floorp", "Floorp"]),
+    ("zen", &["zen", "Zen"]),
+    ("librewolf", &["librewolf", "LibreWolf"]),
+    ("waterfox", &["waterfox", "Waterfox"]),
+];
+
+/// The value passed to `--cookies-from-browser`. Native browsers pass through
+/// unchanged. Firefox forks are pointed at their newest profile directory as
+/// `firefox:<profile>`, since yt-dlp reads Gecko cookies but only knows the
+/// stock browser names.
+pub fn browser_spec(browser: &str) -> String {
+    let lower = browser.to_ascii_lowercase();
+    if NATIVE_BROWSERS.contains(&lower.as_str()) {
+        return browser.to_string();
+    }
+    let Some((_, dirs)) = FORK_BROWSERS.iter().find(|(name, _)| *name == lower) else {
+        return browser.to_string();
+    };
+    match browser_profiles(dirs)
+        .into_iter()
+        .filter_map(|dir| {
+            let mtime = std::fs::metadata(dir.join("cookies.sqlite"))
+                .and_then(|m| m.modified())
+                .ok()?;
+            Some((mtime, dir))
+        })
+        .max_by_key(|(mtime, _)| *mtime)
+        .map(|(_, dir)| dir)
+    {
+        Some(profile) => format!("firefox:{}", profile.display()),
+        None => browser.to_string(),
+    }
+}
+
+/// Every Gecko profile directory with a cookies database under the fork's
+/// known data directories, two levels deep (`<dir>/<profile>` and
+/// `<dir>/Profiles/<profile>`).
+fn browser_profiles(dirs: &[&str]) -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if cfg!(windows) {
+        if let Some(appdata) = std::env::var_os("APPDATA") {
+            for d in dirs {
+                roots.push(PathBuf::from(&appdata).join(d));
+            }
+        }
+    } else if cfg!(target_os = "macos") {
+        if let Some(home) = home_dir() {
+            for d in dirs {
+                roots.push(home.join("Library/Application Support").join(d));
+            }
+        }
+    } else {
+        if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
+            for d in dirs {
+                roots.push(PathBuf::from(&xdg).join(d));
+            }
+        }
+        if let Some(home) = home_dir() {
+            for d in dirs {
+                roots.push(home.join(".config").join(d));
+                roots.push(home.join(format!(".{d}")));
+            }
+        }
+    }
+    let mut found = Vec::new();
+    for root in roots {
+        let mut dbs = Vec::new();
+        find_cookie_dbs(&root, 2, &mut dbs);
+        for db in dbs {
+            if let Some(parent) = db.parent() {
+                found.push(parent.to_path_buf());
+            }
+        }
+    }
+    found
+}
+
+fn home_dir() -> Option<PathBuf> {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+}
+
+/// Collect `cookies.sqlite` files up to `depth` directories below `root`.
+/// Backup snapshots and helper profiles are skipped — they hold stale cookies.
+fn find_cookie_dbs(root: &Path, depth: u8, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = std::fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if path.is_dir() {
+            if depth == 0
+                || name.eq_ignore_ascii_case("backup")
+                || name.eq_ignore_ascii_case("Crash Reports")
+                || name.eq_ignore_ascii_case("chrome_debugger_profile")
+            {
+                continue;
+            }
+            find_cookie_dbs(&path, depth - 1, out);
+        } else if name == "cookies.sqlite" {
+            out.push(path);
+        }
+    }
 }
 
 pub struct CmdOut {
@@ -357,6 +480,53 @@ mod tests {
             }),
             vec!["--username", "u", "--password", "p"]
         );
+    }
+
+    #[test]
+    fn base_args_request_ejs_solver() {
+        let args = base_args();
+        let pos = args.iter().position(|a| a == "--remote-components");
+        assert_eq!(pos.map(|i| args[i + 1].as_str()), Some("ejs:github"));
+    }
+
+    #[test]
+    fn browser_spec_passes_native_through() {
+        assert_eq!(browser_spec("firefox"), "firefox");
+        assert_eq!(browser_spec("Chrome"), "Chrome");
+        assert_eq!(browser_spec("unknown-browser"), "unknown-browser");
+    }
+
+    #[test]
+    fn finds_cookie_profiles_and_skips_backups() {
+        let root = std::env::temp_dir().join(format!("brainrot-fork-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for rel in [
+            "abc.default/cookies.sqlite",
+            "Profiles/xyz.work/cookies.sqlite",
+            "backup/cookies.sqlite",
+            "Crash Reports/cookies.sqlite",
+            "abc.default/chrome_debugger_profile/cookies.sqlite",
+        ] {
+            let p = root.join(rel);
+            std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+            std::fs::write(p, b"x").unwrap();
+        }
+        let mut dbs = Vec::new();
+        find_cookie_dbs(&root, 2, &mut dbs);
+        let mut parents: Vec<String> = dbs
+            .iter()
+            .map(|p| {
+                p.parent()
+                    .unwrap()
+                    .strip_prefix(&root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            })
+            .collect();
+        parents.sort();
+        assert_eq!(parents, vec!["Profiles/xyz.work", "abc.default"]);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

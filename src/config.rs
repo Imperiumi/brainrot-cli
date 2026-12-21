@@ -105,7 +105,9 @@ impl MethodKind {
     }
 }
 
-pub const BROWSERS: [&str; 6] = ["firefox", "chrome", "chromium", "brave", "edge", "zen"];
+pub const BROWSERS: [&str; 7] = [
+    "firefox", "floorp", "zen", "chrome", "chromium", "brave", "edge",
+];
 
 #[derive(Clone, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
