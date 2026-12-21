@@ -30,6 +30,7 @@ struct Cli {
     check: bool,
     demo: bool,
     mute: bool,
+    hq: bool,
     platform: Option<Platform>,
     fps: Option<u8>,
     target: Option<String>,
@@ -52,6 +53,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "--check" => cli.check = true,
             "--demo" => cli.demo = true,
             "--mute" => cli.mute = true,
+            "--hq" => cli.hq = true,
             "-p" | "--platform" => {
                 let v = take_value("--platform")?;
                 cli.platform = Some(
@@ -85,7 +87,11 @@ fn print_check(platform_override: Option<Platform>) -> ExitCode {
     let platform = platform_override.unwrap_or(cfg.platform);
     println!(
         "{:<14}: v{}",
-        text::get("cli.check_brand"),
+        if config::hq() {
+            "brainrothq"
+        } else {
+            text::get("cli.check_brand")
+        },
         env!("CARGO_PKG_VERSION")
     );
     println!(
@@ -189,31 +195,40 @@ fn main() -> ExitCode {
         libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
         libc::sigaction(libc::SIGHUP, &sa, std::ptr::null_mut());
     }
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args_os = std::env::args_os();
+    let argv0 = args_os.next().unwrap_or_default();
+    config::set_hq(config::argv0_is_hq(&argv0));
+    let args: Vec<String> = args_os.map(|a| a.to_string_lossy().into_owned()).collect();
     let cli = match parse_args(&args) {
         Ok(c) => c,
         Err(e) => {
-            eprintln!(
-                "{}: {e}\n\n{}",
-                text::get("branding.cli_name"),
-                text::get("cli.help")
-            );
+            let name = if config::hq() {
+                "brainrothq".to_string()
+            } else {
+                text::get("branding.cli_name").to_string()
+            };
+            eprintln!("{name}: {e}\n\n{}", text::get("cli.help"));
             return ExitCode::from(2);
         }
     };
+    if cli.hq {
+        config::set_hq(true);
+    }
     if cli.help {
         println!("{}", text::get("cli.help"));
         return ExitCode::SUCCESS;
     }
     if cli.version {
+        let name = if config::hq() {
+            "brainrothq".to_string()
+        } else {
+            text::get("branding.cli_name").to_string()
+        };
         println!(
             "{}",
             text::fmt(
                 "cli.version_line",
-                &[
-                    ("name", text::get("branding.cli_name")),
-                    ("version", env!("CARGO_PKG_VERSION")),
-                ],
+                &[("name", &name), ("version", env!("CARGO_PKG_VERSION"))],
             )
         );
         return ExitCode::SUCCESS;
@@ -232,7 +247,11 @@ fn main() -> ExitCode {
         let _ = config::save(&cfg);
     }
     if let Some(fps) = cli.fps {
-        cfg.fps = fps;
+        if config::hq() {
+            cfg.hq_fps = fps.clamp(4, 24);
+        } else {
+            cfg.fps = fps.clamp(4, 24);
+        }
     }
     if let Some(t) = &cli.target {
         let p = cli.platform.unwrap_or(cfg.platform);
@@ -268,6 +287,7 @@ mod tests {
         let c = parse_args(&[]).unwrap();
         assert!(c.platform.is_none());
         assert!(!c.demo);
+        assert!(!c.hq);
         assert!(c.fps.is_none());
     }
 
@@ -295,5 +315,6 @@ mod tests {
         assert!(parse_args(&v(&["--fps", "99"])).is_err());
         assert!(parse_args(&v(&["--fps"])).is_err());
         assert!(parse_args(&v(&["--bogus"])).is_err());
+        assert!(parse_args(&v(&["--hq"])).unwrap().hq);
     }
 }

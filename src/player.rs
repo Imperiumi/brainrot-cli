@@ -34,6 +34,28 @@ pub enum PlayerMsg {
 /// mp4 video with m4a audio, then any video + audio, then a progressive
 /// (muxed) stream for extractors that only serve those.
 pub const FORMAT_SELECTOR: &str = "bv*[height<=360][ext=mp4]+ba[ext=m4a]/bv*[height<=360]+ba/b[height<=360]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/bv*+ba/b";
+/// High-quality selector (`brainrothq`): prefer 1080p mp4 video + m4a audio,
+/// then fall back down the ladder. ffmpeg scales it to the terminal stage.
+pub const HQ_FORMAT_SELECTOR: &str = "bv*[height<=1080][ext=mp4]+ba[ext=m4a]/bv*[height<=1080]+ba/b[height<=1080]/bv*[height<=720][ext=mp4]+ba[ext=m4a]/bv*[height<=720]+ba/b[height<=720]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/bv*+ba/b";
+
+/// Stream selector for the active quality profile.
+pub fn format_selector(hq: bool) -> &'static str {
+    if hq {
+        HQ_FORMAT_SELECTOR
+    } else {
+        FORMAT_SELECTOR
+    }
+}
+
+/// ffmpeg swscale filter for the active quality profile: fast bilinear for the
+/// standard binary, lanczos for the high-quality one.
+pub fn scale_flags(hq: bool) -> &'static str {
+    if hq {
+        "lanczos"
+    } else {
+        "fast_bilinear"
+    }
+}
 
 /// Direct media URLs for one reel plus the metadata yt-dlp already extracted.
 /// `audio_url` is the separate audio-only track, or the video URL itself when
@@ -239,7 +261,7 @@ fn resolve(url: &str, auth: &[String], shared: &Arc<Shared>) -> Result<Resolved,
         "--quiet",
         "--no-progress",
         "-f",
-        FORMAT_SELECTOR,
+        format_selector(crate::config::hq()),
         "--print",
         "%(requested_formats.0.url)s",
         "--print",
@@ -699,7 +721,8 @@ fn decoder_thread(
         .map(|u| (u.as_str(), resolved.audio_headers.as_str()));
 
     // Stage 2: ffmpeg decodes the direct URL into fixed-size RGB24 frames.
-    let vf = format!("scale={w}:{h}:flags=fast_bilinear");
+    let flags = scale_flags(crate::config::hq());
+    let vf = format!("scale={w}:{h}:flags={flags}");
     let rate = fps.to_string();
     let mut ff = Command::new("ffmpeg");
     ff.args([
@@ -814,6 +837,17 @@ mod tests {
         assert_eq!(h.matches("\r\n").count(), 2);
         assert_eq!(build_headers("not json"), "");
         assert_eq!(build_headers(r#"{"A":"line\nbreak"}"#), "A: linebreak\r\n");
+    }
+
+    #[test]
+    fn hq_profile_uses_1080p_selector_and_lanczos() {
+        assert_eq!(format_selector(false), FORMAT_SELECTOR);
+        assert_eq!(format_selector(true), HQ_FORMAT_SELECTOR);
+        assert!(HQ_FORMAT_SELECTOR.starts_with("bv*[height<=1080][ext=mp4]+ba[ext=m4a]"));
+        assert!(HQ_FORMAT_SELECTOR.contains("/bv*[height<=720]+ba/b[height<=720]"));
+        assert!(HQ_FORMAT_SELECTOR.ends_with("/bv*+ba/b"));
+        assert_eq!(scale_flags(false), "fast_bilinear");
+        assert_eq!(scale_flags(true), "lanczos");
     }
 
     #[test]

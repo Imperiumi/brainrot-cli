@@ -13,7 +13,8 @@ measured on the release build (Linux, 116×34 terminal):
 | frames | 12 fps over a 34×60-pixel truecolor video stage (~1000 half-block cells) |
 | CPU, playing (12 s sample, 116×34 pty) | brainrot ≈ 1.2 % of one core, ffmpeg ≈ 3 % incl. startup |
 | CPU, paused | 0.00 % for brainrot and ffmpeg — the pipeline parks on a full channel |
-| per reel | one `yt-dlp` resolve (≈ 3 s, video + audio + metadata, exits before playback); the next 4 reels resolve in parallel in the background so scrolling is instant |
+| per reel | one `yt-dlp` resolve (≈ 3 s at 360p, video + audio + metadata, exits before playback); the next 4 reels resolve in parallel in the background so scrolling is instant |
+| `brainrothq` profile | 1080p source, 24 fps, lanczos scaling — the same pipeline, heavier decode |
 
 ## install
 
@@ -21,7 +22,8 @@ three ways in: the one-line installer (linux, macOS, windows), a manual build
 from source, or a plain `cargo build` if you already have the toolchain.
 the installers pull in everything the app needs — `yt-dlp`, `ffmpeg`, `mpv`,
 `node`, and the Rust toolchain if it is missing — then build from source and
-install the binary plus `texts.toml`.
+install both binaries (`brainrot` and the high-quality `brainrothq`) plus
+`texts.toml`.
 
 ### linux
 
@@ -50,6 +52,7 @@ git clone https://github.com/Imperiumi/brainrot-cli.git
 cd brainrot-cli
 cargo build --release --locked
 install -Dm755 target/release/brainrot ~/.local/bin/brainrot
+install -Dm755 target/release/brainrot ~/.local/bin/brainrothq
 install -Dm644 texts.toml "${XDG_CONFIG_HOME:-$HOME/.config}/brainrot/texts.toml"
 ```
 
@@ -82,6 +85,7 @@ git clone https://github.com/Imperiumi/brainrot-cli.git
 cd brainrot-cli
 cargo build --release --locked
 install -Dm755 target/release/brainrot ~/.local/bin/brainrot
+install -Dm755 target/release/brainrot ~/.local/bin/brainrothq
 install -Dm644 texts.toml "${XDG_CONFIG_HOME:-$HOME/.config}/brainrot/texts.toml"
 ```
 
@@ -115,6 +119,7 @@ cd brainrot-cli
 cargo build --release --locked
 mkdir "$env:LOCALAPPDATA\Programs\brainrot"
 copy target\release\brainrot.exe "$env:LOCALAPPDATA\Programs\brainrot\brainrot.exe"
+copy target\release\brainrot.exe "$env:LOCALAPPDATA\Programs\brainrot\brainrothq.exe"
 copy texts.toml "$env:LOCALAPPDATA\Programs\brainrot\texts.toml"
 copy texts.toml "$env:APPDATA\brainrot\texts.toml"
 # add %LOCALAPPDATA%\Programs\brainrot to your user PATH, then open a new terminal
@@ -130,8 +135,8 @@ mpv is not available.
 
 | OS | binary | editable `texts.toml` |
 |---|---|---|
-| Linux / macOS | `~/.local/bin/brainrot` | `${XDG_CONFIG_HOME:-~/.config}/brainrot/texts.toml` |
-| Windows | `%LOCALAPPDATA%\Programs\brainrot\brainrot.exe` | `%APPDATA%\brainrot\texts.toml` |
+| Linux / macOS | `~/.local/bin/brainrot`, `~/.local/bin/brainrothq` | `${XDG_CONFIG_HOME:-~/.config}/brainrot/texts.toml` |
+| Windows | `%LOCALAPPDATA%\Programs\brainrot\brainrot.exe`, `brainrothq.exe` | `%APPDATA%\brainrot\texts.toml` |
 
 a copy of `texts.toml` is also placed next to the binary as a fallback.
 
@@ -232,7 +237,27 @@ brainrot --help
 ```
 
 options: `-p/--platform youtube|tiktok|instagram`, `--demo`, `--fps 4-24`
-(default 12), `--target <tag|@handle|url>`, `--mute`, `--check`, `-h`, `-V`.
+(default 12), `--target <tag|@handle|url>`, `--mute`, `--hq`, `--check`, `-h`, `-V`.
+
+### high-quality profile (`brainrothq`)
+
+`brainrothq` is the same binary under a second name, installed alongside
+`brainrot`. it runs the high-quality profile:
+
+- prefers 1080p mp4 video + m4a audio (falls back 720p → 480p → best)
+- 24 fps default (stored as `hq_fps` in the shared config, separate from the
+  standard binary's `fps`; `--fps` overrides it)
+- `lanczos` scaling in ffmpeg instead of `fast_bilinear`
+
+```sh
+brainrothq                    # high-quality mode, last used platform
+brainrothq -p youtube         # same flags as brainrot
+brainrot --hq                 # same profile without the second name
+```
+
+both names share `config.json` (logins, targets, likes, bookmarks, volume), so
+there is nothing extra to set up. expect higher CPU/bandwidth use than the
+standard 360p / 12 fps profile.
 
 ## keys
 
@@ -366,7 +391,7 @@ install.ps1    windows installer (winget deps + build + install)
 cargo test
 ```
 
-56 unit tests cover text-store loading/overlay/fallback/placeholders, audio
+58 unit tests cover text-store loading/overlay/fallback/placeholders, audio
 format selection / IPC path / header joining / mute state / volume clamping, URL
 building, feed JSON parsing (including malformed input), width/ellipsize/wrap,
 cell diffing and wide-char overwrite, half-block blitting, sim
@@ -374,7 +399,7 @@ determinism/termination, auth-arg mapping, metadata parsing, process timeout
 and teardown, ffmpeg header building, scrolling + wrap, mouse-wheel events,
 platform isolation, paused playback, autoplay/clip end, like/bookmark, login
 summaries, config defaults and layout bounds, tiktok web-feed parsing, resolve
-cache bookkeeping and yt-dlp base flags.
+cache bookkeeping, hq profile selection and yt-dlp base flags.
 
 ## known limits
 

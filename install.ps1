@@ -2,7 +2,8 @@
 #
 # Installs the runtime dependencies (yt-dlp, ffmpeg, mpv, node) through winget,
 # the Rust toolchain through rustup if missing, builds from source, and installs
-# the binary plus texts.toml into %LOCALAPPDATA%\Programs\brainrot.
+# brainrot + brainrothq (the high-quality profile) plus texts.toml into
+# %LOCALAPPDATA%\Programs\brainrot.
 #
 # Usage:
 #   irm https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install.ps1 | iex
@@ -108,6 +109,7 @@ New-Item -ItemType Directory -Path $InstallDir -Force | Out-Null
 New-Item -ItemType Directory -Path $ConfigDir -Force | Out-Null
 Say "installing to $InstallDir"
 Copy-Item -Path $exe -Destination (Join-Path $InstallDir 'brainrot.exe') -Force
+Copy-Item -Path $exe -Destination (Join-Path $InstallDir 'brainrothq.exe') -Force
 Copy-Item -Path $texts -Destination (Join-Path $InstallDir 'texts.toml') -Force
 $configTexts = Join-Path $ConfigDir 'texts.toml'
 if (Test-Path $configTexts) {
@@ -130,5 +132,7 @@ if (($env:Path -split ';') -notcontains $InstallDir) {
 }
 
 & (Join-Path $InstallDir 'brainrot.exe') --version
+& (Join-Path $InstallDir 'brainrothq.exe') --version
 Say "installed. run 'brainrot --check' or just 'brainrot' (try 'brainrot --demo' offline)."
+Say "high-quality profile: run 'brainrothq' (1080p source, 24 fps, lanczos scaling)."
 Say 'note: tools installed by winget are picked up by new terminals.'

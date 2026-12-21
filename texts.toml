@@ -312,9 +312,10 @@ USAGE:
 OPTIONS:
     -p, --platform <youtube|tiktok|instagram>   start on this platform
         --demo                                  start on the built-in demo feed, no network
-        --fps <4-24>                            decode and render frame rate (default 12)
+        --fps <4-24>                            decode and render frame rate (default 12; 24 in brainrothq)
         --target <tag|@handle|url>              feed target for the starting platform
         --mute                                  start with audio muted (m toggles in app)
+        --hq                                    high-quality profile: 1080p source, 24 fps default, lanczos scaling
         --check                                 print environment status and exit
     -h, --help                                  show this help
     -V, --version                               show version
@@ -331,7 +332,7 @@ KEYS (in app):
     m  mute / unmute          + / -  volume      ?  help             q / Esc  quit
 
 EXTERNAL TOOLS:
-    yt-dlp  resolves feeds and streams a ≤360p reel   (needed for live feeds)
+    yt-dlp  resolves feeds and streams a ≤360p reel   (≤1080p in brainrothq)
     ffmpeg  decodes the stream to raw RGB frames      (needed for live playback)
     mpv     plays the audio track                     (preferred audio player)
     ffplay  audio fallback, ships with ffmpeg

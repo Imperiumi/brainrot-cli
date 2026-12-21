@@ -2,7 +2,8 @@
 # brainrot installer for Linux and macOS.
 #
 # Installs the runtime dependencies (yt-dlp, ffmpeg, mpv, node), the Rust
-# toolchain if missing, builds from source, and installs the binary + texts.toml.
+# toolchain if missing, builds from source, and installs brainrot + brainrothq
+# (the high-quality profile) plus texts.toml.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install.sh | sh
@@ -178,6 +179,7 @@ say "building release binary"
 say "installing to $BIN_DIR"
 mkdir -p "$BIN_DIR" "$CONFIG_DIR"
 install -m 0755 "$SRC_DIR/target/release/brainrot" "$BIN_DIR/brainrot"
+install -m 0755 "$SRC_DIR/target/release/brainrot" "$BIN_DIR/brainrothq"
 install -m 0644 "$SRC_DIR/texts.toml" "$BIN_DIR/texts.toml"
 if [ -f "$CONFIG_DIR/texts.toml" ]; then
     say "keeping existing $CONFIG_DIR/texts.toml"
@@ -194,4 +196,6 @@ case ":$PATH:" in
 esac
 
 "$BIN_DIR/brainrot" --version
+"$BIN_DIR/brainrothq" --version
 say "installed. run 'brainrot --check' or just 'brainrot' (try 'brainrot --demo' offline)."
+say "high-quality profile: run 'brainrothq' (1080p source, 24 fps, lanczos scaling)."

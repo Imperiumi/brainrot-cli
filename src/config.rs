@@ -3,12 +3,42 @@
 //! directory (override with BRAINROT_CONFIG). File mode is 0600 on Unix because
 //! password logins are kept here.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use serde::{Deserialize, Serialize};
 
 use crate::text;
+
+/// High-quality mode: selected by invoking the binary as `brainrothq` or by
+/// passing `--hq`. It uses a higher resolution stream selector, a 24 fps
+/// default (`hq_fps` in the shared config) and a sharper scale filter so it
+/// installs and runs alongside the standard `brainrot` binary.
+static HQ: AtomicBool = AtomicBool::new(false);
+
+pub fn set_hq(on: bool) {
+    HQ.store(on, Ordering::SeqCst);
+}
+
+pub fn hq() -> bool {
+    HQ.load(Ordering::SeqCst)
+}
+
+/// True when the executable stem is `brainrothq` (any case, with or without
+/// `.exe`), which is how the installer exposes the high-quality profile.
+pub fn argv0_is_hq(argv0: &OsStr) -> bool {
+    let Some(raw) = argv0.to_str() else {
+        return false;
+    };
+    let name = raw.rsplit(['/', '\\']).next().unwrap_or(raw);
+    let stem = name
+        .strip_suffix(".exe")
+        .or_else(|| name.strip_suffix(".EXE"))
+        .unwrap_or(name);
+    stem.eq_ignore_ascii_case("brainrothq")
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -296,6 +326,15 @@ fn default_version() -> u32 {
 fn default_fps() -> u8 {
     12
 }
+
+fn default_hq_fps() -> u8 {
+    24
+}
+
+/// Effective frame rate for the active profile, clamped to 4..=24.
+pub fn pick_fps(hq: bool, fps: u8, hq_fps: u8) -> u8 {
+    if hq { hq_fps } else { fps }.clamp(4, 24)
+}
 fn default_true() -> bool {
     true
 }
@@ -315,6 +354,10 @@ pub struct Config {
     pub platform: Platform,
     #[serde(default = "default_fps")]
     pub fps: u8,
+    /// Frame rate used by the high-quality profile (`brainrothq` / `--hq`),
+    /// kept separate from `fps` so both profiles can run side by side.
+    #[serde(default = "default_hq_fps")]
+    pub hq_fps: u8,
     #[serde(default = "default_true")]
     pub autoplay: bool,
     /// Keep the audio player muted (the reel still streams video + audio).
@@ -338,7 +381,8 @@ impl Default for Config {
         Config {
             version: 1,
             platform: Platform::Youtube,
-            fps: 12,
+            fps: default_fps(),
+            hq_fps: default_hq_fps(),
             autoplay: true,
             mute: false,
             volume: 100,
@@ -352,7 +396,7 @@ impl Default for Config {
 
 impl Config {
     pub fn clamped_fps(&self) -> u8 {
-        self.fps.clamp(4, 24)
+        pick_fps(hq(), self.fps, self.hq_fps)
     }
 
     pub fn clamped_volume(&self) -> u8 {
@@ -377,7 +421,8 @@ pub fn load() -> (Config, Option<String>) {
     match fs::read_to_string(&path) {
         Ok(text) => match serde_json::from_str::<Config>(&text) {
             Ok(mut cfg) => {
-                cfg.fps = cfg.clamped_fps();
+                cfg.fps = cfg.fps.clamp(4, 24);
+                cfg.hq_fps = cfg.hq_fps.clamp(4, 24);
                 (cfg, None)
             }
             Err(e) => {
@@ -449,6 +494,7 @@ mod tests {
         let c = Config::default();
         assert_eq!(c.platform, Platform::Youtube);
         assert_eq!(c.fps, 12);
+        assert_eq!(c.hq_fps, 24);
         assert!(c.autoplay);
         assert!(!c.mute);
         assert_eq!(c.volume, 100);
@@ -462,6 +508,7 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"platform":"tiktok"}"#).unwrap();
         assert_eq!(c.platform, Platform::Tiktok);
         assert_eq!(c.fps, 12);
+        assert_eq!(c.hq_fps, 24);
         assert!(!c.mute);
         assert_eq!(c.volume, 100, "old configs default to full volume");
         assert!(c.accounts.tiktok.method.is_none());
@@ -482,6 +529,19 @@ mod tests {
         assert!(!p.summary().contains("secret"));
         let none: LoginMethod = serde_json::from_str(r#"{"kind":"none"}"#).unwrap();
         assert!(none.is_none());
+    }
+
+    #[test]
+    fn hq_profile_defaults_and_argv0() {
+        assert_eq!(pick_fps(false, 12, 24), 12);
+        assert_eq!(pick_fps(true, 12, 24), 24);
+        assert_eq!(pick_fps(true, 12, 99), 24);
+        assert_eq!(pick_fps(false, 2, 24), 4);
+        assert!(argv0_is_hq(OsStr::new("/usr/local/bin/brainrothq")));
+        assert!(argv0_is_hq(OsStr::new("C:\\Tools\\BrainrotHQ.exe")));
+        assert!(!argv0_is_hq(OsStr::new("/usr/local/bin/brainrot")));
+        assert!(!argv0_is_hq(OsStr::new("brainrot-hq-helper")));
+        assert!(!argv0_is_hq(OsStr::new("")));
     }
 
     #[test]
