@@ -3,6 +3,7 @@
 
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -21,7 +22,7 @@ use crate::config::{
     self, Accounts, Config, LoginMethod, MethodKind, Platform, SavedItem, BROWSERS,
 };
 use crate::feed::{self, Item};
-use crate::player::{Player, PlayerMsg};
+use crate::player::{Player, PlayerMsg, PrefetchMsg, Prefetcher, ResolveCache};
 use crate::render::{Buffer, Rgb};
 use crate::sim::Sim;
 use crate::text;
@@ -79,11 +80,7 @@ pub enum AppEvent {
         platform: Platform,
         result: Result<String, String>,
     },
-    Meta {
-        platform: Platform,
-        id: String,
-        meta: ytdlp::Meta,
-    },
+    Prefetched(PrefetchMsg),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -221,6 +218,8 @@ pub struct App {
     tx: Sender<AppEvent>,
     rx: Receiver<AppEvent>,
     pub player: Option<Player>,
+    pub cache: Arc<ResolveCache>,
+    prefetcher: Prefetcher,
     pub sim: Option<Sim>,
     pub frame_buf: Option<Vec<u8>>,
     pub play_kind: PlayKind,
@@ -237,6 +236,32 @@ pub struct App {
     pub dims: (u32, u32),
     pub dirty: bool,
     pub quit: bool,
+}
+
+/// Fill in what a flat-playlist entry left blank (YouTube hashtag pages carry
+/// only id, title and URL). Returns true when any field changed.
+fn apply_meta(it: &mut Item, meta: ytdlp::Meta) -> bool {
+    let mut changed = false;
+    let unknown_author = feed::unknown_author();
+    if let Some(a) = &meta.author {
+        if it.author == unknown_author {
+            it.author = a.clone();
+            changed = true;
+        }
+    }
+    if it.duration.is_none() && meta.duration.is_some() {
+        it.duration = meta.duration;
+        changed = true;
+    }
+    if it.views.is_none() && meta.views.is_some() {
+        it.views = meta.views;
+        changed = true;
+    }
+    if it.likes.is_none() && meta.likes.is_some() {
+        it.likes = meta.likes;
+        changed = true;
+    }
+    changed
 }
 
 impl App {
@@ -258,6 +283,11 @@ impl App {
             }
         }
         let now = Instant::now();
+        let cache = ResolveCache::new();
+        let notify_tx = tx.clone();
+        let prefetcher = Prefetcher::start(Arc::clone(&cache), move |msg| {
+            let _ = notify_tx.send(AppEvent::Prefetched(msg));
+        });
         App {
             cfg,
             buf: Buffer::new(80, 24),
@@ -268,6 +298,8 @@ impl App {
             tx,
             rx,
             player: None,
+            cache,
+            prefetcher,
             sim: None,
             frame_buf: None,
             play_kind: PlayKind::Empty,
@@ -516,51 +548,12 @@ impl App {
                 result,
             } => self.on_feed_result(platform, generation, result),
             AppEvent::Login { platform, result } => self.on_login_result(platform, result),
-            AppEvent::Meta { platform, id, meta } => self.on_meta(platform, &id, meta),
+            AppEvent::Prefetched(msg) => self.on_prefetched(msg),
         }
     }
 
     /// Fill in what a flat-playlist entry left blank (YouTube hashtag pages
     /// carry only id, title and URL).
-    fn on_meta(&mut self, platform: Platform, id: &str, meta: ytdlp::Meta) {
-        let idx = platform.index();
-        let highlighted = self.feeds[idx].selected;
-        let ytdlp::Meta {
-            author,
-            duration,
-            views,
-            likes,
-        } = meta;
-        let mut changed = false;
-        let unknown_author = feed::unknown_author();
-        for (i, it) in self.feeds[idx].items.iter_mut().enumerate() {
-            if it.id != id {
-                continue;
-            }
-            if let Some(a) = &author {
-                if it.author == unknown_author {
-                    it.author = a.clone();
-                    changed = true;
-                }
-            }
-            if it.duration.is_none() && duration.is_some() {
-                it.duration = duration;
-                changed = true;
-            }
-            if it.views.is_none() && views.is_some() {
-                it.views = views;
-                changed = true;
-            }
-            if it.likes.is_none() && likes.is_some() {
-                it.likes = likes;
-                changed = true;
-            }
-            if changed && i == highlighted {
-                self.dirty = true;
-            }
-        }
-    }
-
     fn on_feed_result(
         &mut self,
         platform: Platform,
@@ -571,6 +564,9 @@ impl App {
         if generation != self.generation[idx] {
             return;
         }
+        // The feed was refetched: cached stream URLs may be stale.
+        self.cache.clear();
+        self.prefetcher.clear();
         let loaded_ok;
         {
             let fs = &mut self.feeds[idx];
@@ -675,54 +671,56 @@ impl App {
 
     /// Fetch author/length/counts for the playing reel and the next few in
     /// UP NEXT. One worker thread, strictly sequential, best effort: a failure
-    /// leaves the placeholder values in place and the thread stops.
-    fn prefetch_meta(&mut self, count: usize) {
+    /// Prefetch worker finished (or failed) one reel: fill in its metadata.
+    fn on_prefetched(&mut self, msg: PrefetchMsg) {
+        if !msg.ok {
+            return;
+        }
+        let Some(meta) = msg.meta else {
+            return;
+        };
+        let mut changed = false;
+        for idx in 0..self.feeds.len() {
+            let items = &mut self.feeds[idx].items;
+            for it in items.iter_mut() {
+                if it.url == msg.url {
+                    changed |= apply_meta(it, meta.clone());
+                }
+            }
+        }
+        if changed {
+            self.dirty = true;
+        }
+    }
+
+    /// Queue the next reels on the current platform so scrolling is instant.
+    /// The current item is left to the decoder (it resolves on demand and
+    /// stores its result in the shared cache); the next few after it warm up
+    /// in the background worker.
+    fn schedule_prefetch(&mut self, current: &Item) {
         let idx = self.platform_idx;
         let fs = &self.feeds[idx];
         let n = fs.items.len();
         if n == 0 || fs.demo || !ytdlp::has("yt-dlp") {
             return;
         }
-        let mut todo: Vec<Item> = Vec::new();
-        let unknown_author = feed::unknown_author();
-        for k in 0..count.min(n) {
+        let mut urls = Vec::new();
+        for k in 1..=4.min(n - 1) {
             let it = &fs.items[(fs.selected + k) % n];
-            let needs = it.author == unknown_author || it.duration.is_none();
-            if it.sim_dur.is_none() && needs {
-                todo.push(it.clone());
+            if it.sim_dur.is_none()
+                && it.direct.is_none()
+                && it.url != current.url
+                && !urls.contains(&it.url)
+            {
+                urls.push(it.url.clone());
             }
         }
-        if todo.is_empty() {
+        if urls.is_empty() {
             return;
         }
         let platform = self.platform();
         let auth = ytdlp::auth_args(&self.cfg.accounts.get(platform).method);
-        let tx = self.tx.clone();
-        let _ = thread::Builder::new()
-            .name("meta".to_string())
-            .spawn(move || {
-                // Let the stream resolve finish first: two yt-dlp processes racing
-                // the same platform session invite throttling.
-                thread::sleep(Duration::from_millis(900));
-                for it in todo {
-                    match ytdlp::fetch_meta(&it.url, &auth) {
-                        Ok(meta) => {
-                            if tx
-                                .send(AppEvent::Meta {
-                                    platform,
-                                    id: it.id,
-                                    meta,
-                                })
-                                .is_err()
-                            {
-                                break;
-                            }
-                        }
-                        Err(_) => break,
-                    }
-                    thread::sleep(Duration::from_millis(250));
-                }
-            });
+        self.prefetcher.enqueue(&urls, &auth);
     }
 
     // -------------------------------------------------------------- feeds
@@ -769,6 +767,8 @@ impl App {
         self.cfg.platform = p;
         let _ = config::save(&self.cfg);
         self.stop_playback();
+        self.cache.clear();
+        self.prefetcher.clear();
         self.ensure_feed(p);
         if !self.feeds[p.index()].items.is_empty() {
             self.start_current();
@@ -779,6 +779,8 @@ impl App {
 
     fn reload_real(&mut self, p: Platform) {
         let idx = p.index();
+        self.cache.clear();
+        self.prefetcher.clear();
         self.generation[idx] += 1;
         {
             let fs = &mut self.feeds[idx];
@@ -801,6 +803,8 @@ impl App {
 
     fn load_demo(&mut self, p: Platform) {
         let idx = p.index();
+        self.cache.clear();
+        self.prefetcher.clear();
         self.generation[idx] += 1;
         {
             let fs = &mut self.feeds[idx];
@@ -870,12 +874,37 @@ impl App {
             return;
         }
         let auth = ytdlp::auth_args(&self.cfg.accounts.get(item.platform).method);
-        match Player::start(&item.url, &auth, w, h, self.fps_target) {
+        let prefetched = item.direct.as_ref().map(|direct| crate::player::Resolved {
+            video_url: direct.clone(),
+            video_headers: String::new(),
+            audio_url: Some(direct.clone()),
+            audio_headers: String::new(),
+            meta: ytdlp::Meta::default(),
+        });
+        let prefetched = prefetched.or_else(|| self.cache.get(&item.url));
+        if prefetched.is_none() {
+            // Reserve the URL so the worker does not resolve it a second time;
+            // the decoder resolves it on demand and fills the cache.
+            self.cache.claim(&item.url);
+        }
+        self.schedule_prefetch(&item);
+        match Player::start(
+            &item.url,
+            &auth,
+            w,
+            h,
+            self.fps_target,
+            prefetched,
+            if item.direct.is_some() {
+                None
+            } else {
+                Some(Arc::clone(&self.cache))
+            },
+        ) {
             Ok(p) => {
                 self.player = Some(p);
                 self.play_kind = PlayKind::Connecting;
                 self.player_started = Some(Instant::now());
-                self.prefetch_meta(5);
             }
             Err(e) => self.fallback_sim(&item, &e),
         }
@@ -912,6 +941,7 @@ impl App {
         let dt = 1.0 / self.fps_target.max(1) as f32;
         let mut failed: Option<String> = None;
         let mut notice: Option<String> = None;
+        let mut resolved_meta: Option<ytdlp::Meta> = None;
         let mut ended = false;
         if let Some(p) = self.player.as_ref() {
             loop {
@@ -933,6 +963,9 @@ impl App {
                     Ok(PlayerMsg::Notice(n)) => {
                         notice = Some(n);
                     }
+                    Ok(PlayerMsg::Resolved(meta)) => {
+                        resolved_meta = Some(meta);
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if self.play_kind == PlayKind::Connecting {
@@ -940,6 +973,15 @@ impl App {
                         }
                         break;
                     }
+                }
+            }
+        }
+        if let Some(meta) = resolved_meta {
+            let idx = self.platform_idx;
+            let sel = self.feeds[idx].selected;
+            if let Some(it) = self.feeds[idx].items.get_mut(sel) {
+                if apply_meta(it, meta) {
+                    self.dirty = true;
                 }
             }
         }
@@ -1419,13 +1461,13 @@ impl App {
             ui.msg = Some((false, text::get("login.no_ytdlp").to_string()));
             return;
         }
-        let account = self.cfg.accounts.get(p).clone();
+        let accounts = self.cfg.accounts.clone();
         let target = self.cfg.targets.get(p).to_string();
         let tx = self.tx.clone();
         let _ = thread::Builder::new()
             .name("login-test".to_string())
             .spawn(move || {
-                let result = ytdlp::verify_account(p, &target, &account);
+                let result = ytdlp::verify_account(p, &target, &accounts);
                 let _ = tx.send(AppEvent::Login {
                     platform: p,
                     result,

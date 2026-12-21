@@ -13,7 +13,7 @@ measured on the release build (Linux, 116×34 terminal):
 | frames | 12 fps over a 34×60-pixel truecolor video stage (~1000 half-block cells) |
 | CPU, playing (12 s sample, 116×34 pty) | brainrot ≈ 1.2 % of one core, ffmpeg ≈ 3 % incl. startup |
 | CPU, paused | 0.00 % for brainrot and ffmpeg — the pipeline parks on a full channel |
-| per reel | one `yt-dlp` resolve (≈ 2 s, exits before playback), 1–5 sequential metadata probes for up next |
+| per reel | one `yt-dlp` resolve (≈ 3 s, video + audio + metadata, exits before playback); the next 4 reels resolve in parallel in the background so scrolling is instant |
 
 ## install
 
@@ -151,17 +151,26 @@ cloning `main`.
 
 ```
 feed:    yt-dlp --flat-playlist --dump-single-json <platform url>       → item list
-resolve: yt-dlp -f <≤360p> --print url --print http_headers <reel url>  → direct media URL + headers
-audio:   yt-dlp -f <ba[ext=m4a]/ba/b> --print url --print http_headers  → audio URL → mpv / ffplay
-play:    ffmpeg -headers … -i <media URL> -f rawvideo rgb24 pipe:1      → frames
+         (tiktok hashtags: public web tag feed → items already carry a direct play URL)
+resolve: yt-dlp -f <≤360p video>+<audio> --print urls/headers/meta      → video URL + audio URL + metadata
+play:    ffmpeg -headers … -i <video URL> -f rawvideo rgb24 pipe:1      → frames
+audio:   <audio URL> → mpv (IPC) / ffplay
 render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flush per frame
 ```
 
-- **yt-dlp is not kept alive.** yt-dlp resolves the reel to a direct media URL
-  (and the HTTP headers YouTube wants) in one short process; ffmpeg then pulls
-  the media itself. the steady-state children during playback are just
-  brainrot (≈4 MB) and ffmpeg (≈1–3 % of one core incl. startup, one thread) —
-  no Python downloader sitting in the pipeline for the length of the video.
+- **yt-dlp is not kept alive.** one short yt-dlp process resolves a reel to its
+  direct video URL, its audio URL and its metadata; ffmpeg and mpv then pull
+  the media themselves. the steady-state children during playback are just
+  brainrot (≈4 MB), ffmpeg (≈1–3 % of one core incl. startup, one thread) and
+  mpv — no Python downloader sitting in the pipeline for the length of the video.
+  YouTube needs `--remote-components ejs:github` so yt-dlp can fetch its JS
+  challenge solver; without it YouTube reports the reel as bot-gated.
+- **prefetch.** the next 4 reels on the current platform are resolved ahead of
+  time by a small background worker pool (3 at a time), so scrolling lands on a
+  reel that is already resolved and starts decoding immediately. the cache is
+  dropped on reload, platform switch or login change. tiktok hashtags from the
+  web feed already carry a direct muxed play URL, so those reels skip the
+  resolve step entirely.
 - **playback is on demand.** the decoder thread pushes frames into a bounded
   channel of two; the UI pulls one per tick. when the UI is busy (or paused) the
   channel fills and `ffmpeg` blocks on its pipe, so no frames are decoded that
@@ -171,8 +180,9 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
   login missing, extractor changed) switches to an in-process procedural reel —
   plasma, orbiting blobs, glitch bursts, all seeded from the reel id. the scroll
   never stalls. the same generator powers the built-in demo feed (`d` / `--demo`).
-- **audio is a separate player process.** when a live reel connects, a second
-  short yt-dlp resolve picks an audio-only format for the same reel, played by
+- **audio is a separate player process.** the same resolve that picks the
+  video stream also picks an audio stream (or reuses the muxed URL when the
+  stream is progressive), played by
   `mpv` (preferred: paused, muted and stopped over its JSON IPC socket) or
   `ffplay` (fallback, ships with ffmpeg: pause stops it, resume restarts it at
   the paused position). playback is muted by default only if you muted it; `m`
@@ -181,10 +191,10 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
   with no audio track, the sim fallback and the demo feed stay silent. audio is
   best-effort: if the audio resolve or player fails, video still plays and a
   status note explains why.
-- **metadata is lazy and sequential.** flat playlist entries often carry only id
-  + title; once a reel starts, one worker thread asks yt-dlp for
-  author/length/views/likes for the playing reel and the next few in up next,
-  one at a time. best effort: a failure leaves placeholders in place.
+- **metadata rides along with the resolve.** flat playlist entries often carry
+  only id + title; the resolve that produces the stream URLs also returns
+  author/length/views/likes, and prefetched reels fill their metadata in before
+  they even come up. best effort: a failure leaves placeholders in place.
 - **autoplay** (on by default) advances when the decoder reaches the end of the
   reel; `a` toggles it. with it off the clip stops on its last frame
   (`ENDED — space replays`).
@@ -197,7 +207,7 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
 | `ffmpeg` | decode raw RGB frames to the terminal | live playback |
 | `mpv` | play the audio track (paused/muted over IPC) | live sound — preferred |
 | `ffplay` | audio fallback, ships with `ffmpeg` | live sound — fallback |
-| `node` | yt-dlp's JS challenge runtime on YouTube | most YouTube streams |
+| `node` | yt-dlp's JS challenge runtime on YouTube (with the `ejs:github` solver yt-dlp downloads on first use) | YouTube streams |
 
 the install scripts set these up automatically. running a manual build, install
 them with your package manager (or skip them: the demo feed and the sim
@@ -356,23 +366,26 @@ install.ps1    windows installer (winget deps + build + install)
 cargo test
 ```
 
-54 unit tests cover text-store loading/overlay/fallback/placeholders, audio
+56 unit tests cover text-store loading/overlay/fallback/placeholders, audio
 format selection / IPC path / header joining / mute state / volume clamping, URL
 building, feed JSON parsing (including malformed input), width/ellipsize/wrap,
 cell diffing and wide-char overwrite, half-block blitting, sim
 determinism/termination, auth-arg mapping, metadata parsing, process timeout
 and teardown, ffmpeg header building, scrolling + wrap, mouse-wheel events,
 platform isolation, paused playback, autoplay/clip end, like/bookmark, login
-summaries, config defaults and layout bounds.
+summaries, config defaults and layout bounds, tiktok web-feed parsing, resolve
+cache bookkeeping and yt-dlp base flags.
 
 ## known limits
 
-- **TikTok and Instagram extractors in yt-dlp (2026.12) are marked broken
-  without login**: anonymous requests fail with `No working app info is
-  available` / `Unable to extract data`. the app reports that verbatim. with
-  browser cookies, a cookies file or credentials the probe goes through if
-  yt-dlp's extractor works for that account; otherwise use `d`/`--demo` or
-  point the target at a working URL.
+- **TikTok and Instagram extractors in yt-dlp (2026.12) are marked broken**:
+  yt-dlp's own requests fail with `No working app info is available` /
+  `Unable to extract data`. TikTok **hashtag** feeds therefore use a public web
+  tag feed (tikwm) as the primary source and come back with direct play URLs;
+  TikTok profile URLs, single-video URLs and other targets still go through
+  yt-dlp and need its extractor to work (cookies or credentials may help).
+  Instagram relies on yt-dlp alone; when it fails the app reports the reason
+  verbatim — use `d`/`--demo` or point the target at a working URL.
 - audio goes through an external player (`mpv`, else `ffplay`); with neither
   installed the app runs silent and the vitals panel shows `audio off`. pause
   and mute are instant with mpv; the ffplay fallback restarts at the paused

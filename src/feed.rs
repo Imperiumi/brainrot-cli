@@ -24,6 +24,9 @@ pub struct Item {
     pub likes: Option<u64>,
     /// Some(seconds) marks a built-in procedural reel: no network, no decoder.
     pub sim_dur: Option<f32>,
+    /// A ready-to-stream progressive URL (video + audio muxed) when the feed
+    /// source already handed one out; skips the yt-dlp resolve entirely.
+    pub direct: Option<String>,
 }
 
 fn url_encode(s: &str) -> String {
@@ -245,22 +248,13 @@ pub fn parse_feed_json(text: &str, platform: Platform, limit: usize) -> Result<V
             views: raw.view_count,
             likes: raw.like_count,
             sim_dur: None,
+            direct: None,
         });
         if items.len() >= limit {
             break;
         }
     }
     Ok(items)
-}
-
-/// Title of the first entry in a flat-playlist JSON dump; used by login probes.
-pub fn first_entry_title(text: &str) -> Option<String> {
-    let pl: RawPlaylist = serde_json::from_str(text.trim()).ok()?;
-    let entry = pl.entries?.into_iter().flatten().next()?;
-    entry
-        .title
-        .map(|t| clean_text(&t))
-        .filter(|t| !t.is_empty())
 }
 
 /// Fetch a live feed. Blocking; callers run it on a worker thread.
@@ -275,6 +269,23 @@ pub fn fetch_feed(
     }
     let url = build_url(platform, target);
     let limit = limit.clamp(1, 40);
+
+    // yt-dlp's TikTok hashtag extractor depends on app API endpoints that
+    // periodically go dead ("No working app info is available"). Try the
+    // public web tag feed first for tags; every other URL goes through yt-dlp.
+    let tiktok_tag = if platform == Platform::Tiktok {
+        tiktok_tag_name(&url)
+    } else {
+        None
+    };
+    if let Some(tag) = &tiktok_tag {
+        if let Ok(items) = fetch_tiktok_tag(tag, limit) {
+            if !items.is_empty() {
+                return Ok(items);
+            }
+        }
+    }
+
     let mut cmd = Command::new("yt-dlp");
     cmd.args(ytdlp::base_args());
     cmd.args(ytdlp::auth_args(&accounts.get(platform).method));
@@ -299,6 +310,176 @@ pub fn fetch_feed(
         return Err(text::fmt("errors.feed_no_reels", &[("target", &label)]));
     }
     Ok(items)
+}
+
+/// Hashtag name from a `https://www.tiktok.com/tag/<tag>` URL; None for any
+/// other TikTok URL (profiles, single videos, short links).
+fn tiktok_tag_name(url: &str) -> Option<String> {
+    let rest = url.strip_prefix("https://www.tiktok.com/tag/")?;
+    let tag = rest.split(['?', '#', '/']).next().unwrap_or("").trim();
+    if tag.is_empty() {
+        None
+    } else {
+        Some(tag.to_string())
+    }
+}
+
+#[derive(Deserialize)]
+struct TikwmResp<T> {
+    #[serde(default)]
+    code: i64,
+    #[serde(default)]
+    msg: String,
+    data: Option<T>,
+}
+
+#[derive(Deserialize)]
+struct TikwmChallenge {
+    #[serde(default)]
+    id: Option<serde_json::Value>,
+}
+
+#[derive(Deserialize)]
+struct TikwmAuthor {
+    #[serde(default)]
+    unique_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct TikwmVideo {
+    #[serde(default)]
+    video_id: Option<serde_json::Value>,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    duration: Option<serde_json::Value>,
+    #[serde(default)]
+    play_count: Option<serde_json::Value>,
+    #[serde(default)]
+    digg_count: Option<serde_json::Value>,
+    #[serde(default)]
+    play: Option<String>,
+    #[serde(default)]
+    author: Option<TikwmAuthor>,
+}
+
+#[derive(Deserialize, Default)]
+struct TikwmPosts {
+    #[serde(default)]
+    videos: Vec<TikwmVideo>,
+    #[serde(default)]
+    cursor: Option<serde_json::Value>,
+    #[serde(default, rename = "hasMore")]
+    has_more: Option<bool>,
+}
+
+fn value_str(v: Option<&serde_json::Value>) -> Option<String> {
+    match v? {
+        serde_json::Value::String(s) => Some(s.clone()),
+        serde_json::Value::Number(n) => Some(n.to_string()),
+        _ => None,
+    }
+}
+
+fn value_num(v: Option<&serde_json::Value>) -> Option<f64> {
+    match v? {
+        serde_json::Value::Number(n) => n.as_f64(),
+        serde_json::Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }
+}
+
+/// TikTok hashtag feed via the public tikwm web API: challenge name → id, then
+/// pages of videos. Returns up to `limit` items in feed order.
+fn fetch_tiktok_tag(tag: &str, limit: usize) -> Result<Vec<Item>, String> {
+    let info_url = format!(
+        "https://www.tikwm.com/api/challenge/info?challenge_name={}",
+        url_encode(tag)
+    );
+    let info_text = ytdlp::http_get(&info_url, Duration::from_secs(15))?;
+    let info: TikwmResp<TikwmChallenge> =
+        serde_json::from_str(&info_text).map_err(|e| e.to_string())?;
+    if info.code != 0 {
+        return Err(info.msg);
+    }
+    let Some(challenge_id) = info.data.as_ref().and_then(|d| value_str(d.id.as_ref())) else {
+        return Err(text::get("errors.feed_no_reels").to_string());
+    };
+    let mut items: Vec<Item> = Vec::new();
+    let mut cursor = "0".to_string();
+    for _ in 0..4 {
+        let want = (limit - items.len()).clamp(1, 30);
+        let url = format!(
+            "https://www.tikwm.com/api/challenge/posts?challenge_id={}&count={}&cursor={}",
+            url_encode(&challenge_id),
+            want,
+            url_encode(&cursor)
+        );
+        let text = ytdlp::http_get(&url, Duration::from_secs(15))?;
+        let resp: TikwmResp<TikwmPosts> = serde_json::from_str(&text).map_err(|e| e.to_string())?;
+        if resp.code != 0 {
+            return Err(resp.msg);
+        }
+        let Some(page) = resp.data else {
+            break;
+        };
+        parse_tiktok_page(&mut items, &page.videos, limit);
+        if items.len() >= limit || !page.has_more.unwrap_or(false) {
+            break;
+        }
+        let next = value_str(page.cursor.as_ref()).unwrap_or_default();
+        if next.is_empty() || next == cursor {
+            break;
+        }
+        cursor = next;
+    }
+    Ok(items)
+}
+
+fn parse_tiktok_page(out: &mut Vec<Item>, videos: &[TikwmVideo], limit: usize) {
+    for v in videos {
+        let Some(id) = value_str(v.video_id.as_ref()).filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let Some(author) = v
+            .author
+            .as_ref()
+            .and_then(|a| a.unique_id.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        if out.iter().any(|it| it.id == id) {
+            continue;
+        }
+        let raw_title = v.title.as_deref().unwrap_or("");
+        let title = if raw_title.trim().is_empty() {
+            text::get("metadata.untitled_reel").to_string()
+        } else {
+            clean_text(raw_title)
+        };
+        out.push(Item {
+            id: id.clone(),
+            platform: Platform::Tiktok,
+            title,
+            author: format!("@{author}"),
+            url: format!("https://www.tiktok.com/@{author}/video/{id}"),
+            duration: value_num(v.duration.as_ref()).filter(|d| *d > 0.0),
+            views: value_num(v.play_count.as_ref()).map(|n| n.max(0.0) as u64),
+            likes: value_num(v.digg_count.as_ref()).map(|n| n.max(0.0) as u64),
+            sim_dur: None,
+            direct: v
+                .play
+                .as_deref()
+                .map(str::trim)
+                .filter(|u| u.starts_with("http://") || u.starts_with("https://"))
+                .map(str::to_string),
+        });
+        if out.len() >= limit {
+            break;
+        }
+    }
 }
 
 struct DemoSeed {
@@ -468,6 +649,7 @@ pub fn demo_feed(platform: Platform) -> Vec<Item> {
                 views: Some(s.views),
                 likes: Some(s.likes),
                 sim_dur: Some(s.dur),
+                direct: None,
             }
         })
         .collect()
@@ -551,9 +733,79 @@ mod tests {
     }
 
     #[test]
-    fn first_title_probe() {
-        let json = r#"{"entries":[{"title":"hello world","id":"x"}]}"#;
-        assert_eq!(first_entry_title(json), Some("hello world".to_string()));
-        assert_eq!(first_entry_title(r#"{"entries":[]}"#), None);
+    fn tiktok_tag_url_detection() {
+        assert_eq!(
+            tiktok_tag_name("https://www.tiktok.com/tag/brainrot").as_deref(),
+            Some("brainrot")
+        );
+        assert_eq!(
+            tiktok_tag_name("https://www.tiktok.com/tag/italian%20brainrot?lang=en").as_deref(),
+            Some("italian%20brainrot")
+        );
+        assert_eq!(tiktok_tag_name("https://www.tiktok.com/@someone"), None);
+        assert_eq!(tiktok_tag_name("https://www.tiktok.com/tag/"), None);
+        assert_eq!(tiktok_tag_name("https://example.com/tag/brainrot"), None);
+    }
+
+    #[test]
+    fn parses_tiktok_web_feed_page() {
+        let json = r#"{
+            "code": 0, "msg": "success",
+            "data": {
+                "videos": [
+                    {"video_id": "7603237768960986389", "title": "what is brainrot  #brainrot",
+                     "duration": 42, "play_count": 12341, "digg_count": "124",
+                     "play": "https://v16m.tiktokcdn-us.com/x.mp4",
+                     "author": {"unique_id": "brainbloomproject"}},
+                    {"video_id": 7617664855968861447, "title": "",
+                     "duration": "17", "author": {"unique_id": "someone"}},
+                    {"video_id": "7603237768960986389", "title": "dupe",
+                     "author": {"unique_id": "brainbloomproject"}},
+                    {"video_id": "9", "title": "no author", "author": {}}
+                ],
+                "cursor": "20", "hasMore": true
+            }
+        }"#;
+        let resp: TikwmResp<TikwmPosts> = serde_json::from_str(json).unwrap();
+        let page = resp.data.unwrap();
+        assert_eq!(
+            page.cursor
+                .as_ref()
+                .and_then(|c| value_str(Some(c)))
+                .as_deref(),
+            Some("20")
+        );
+        assert!(page.has_more.unwrap_or(false));
+        let mut items = Vec::new();
+        parse_tiktok_page(&mut items, &page.videos, 10);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].id, "7603237768960986389");
+        assert_eq!(items[0].author, "@brainbloomproject");
+        assert_eq!(
+            items[0].url,
+            "https://www.tiktok.com/@brainbloomproject/video/7603237768960986389"
+        );
+        assert_eq!(items[0].duration, Some(42.0));
+        assert_eq!(items[0].views, Some(12341));
+        assert_eq!(items[0].likes, Some(124));
+        assert_eq!(
+            items[0].direct.as_deref(),
+            Some("https://v16m.tiktokcdn-us.com/x.mp4")
+        );
+        assert_eq!(items[1].id, "7617664855968861447");
+        assert_eq!(items[1].duration, Some(17.0));
+        assert!(!items[1].title.is_empty());
+
+        let mut capped = Vec::new();
+        parse_tiktok_page(&mut capped, &page.videos, 1);
+        assert_eq!(capped.len(), 1);
+    }
+
+    #[test]
+    fn tiktok_error_response_is_not_success() {
+        let resp: TikwmResp<TikwmPosts> =
+            serde_json::from_str(r#"{"code":-1,"msg":"'challenge_id' is required."}"#).unwrap();
+        assert_ne!(resp.code, 0);
+        assert!(resp.data.is_none());
     }
 }

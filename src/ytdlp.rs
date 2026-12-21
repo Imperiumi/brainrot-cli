@@ -9,7 +9,7 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use crate::config::{Account, LoginMethod};
+use crate::config::LoginMethod;
 use crate::feed;
 use crate::text;
 
@@ -320,43 +320,55 @@ pub fn short_error(stderr: &str) -> String {
     }
 }
 
-/// Probe the platform feed with the given account. Success means yt-dlp
-/// accepted the credentials and returned real content for that platform.
+/// Probe a configured login against the platform by fetching one feed entry
+/// through the same path the app uses (yt-dlp or the platform HTTP fallback).
 pub fn verify_account(
     platform: crate::config::Platform,
     target: &str,
-    account: &Account,
+    accounts: &crate::config::Accounts,
 ) -> Result<String, String> {
     if !has("yt-dlp") {
         return Err(text::get("dependencies.ytdlp_missing").to_string());
     }
-    let url = feed::build_url(platform, target);
-    let mut cmd = Command::new("yt-dlp");
-    cmd.args(base_args());
-    cmd.args(auth_args(&account.method));
-    cmd.args([
-        "--flat-playlist",
-        "--playlist-end",
-        "1",
-        "--dump-single-json",
-        &url,
-    ]);
-    let out = run_timeout(cmd, Duration::from_secs(35))?;
-    if out.timed_out {
-        return Err(text::get("errors.probe_timeout").to_string());
-    }
-    if !out.ok() {
-        return Err(short_error(&out.stderr_text()));
-    }
-    let text = String::from_utf8_lossy(&out.stdout);
-    let title = feed::first_entry_title(&text)
+    let items = feed::fetch_feed(platform, target, accounts, 1)?;
+    let title = items
+        .first()
+        .map(|i| i.title.clone())
         .unwrap_or_else(|| text::get("metadata.empty_playlist").to_string());
     Ok(format!("\"{title}\""))
 }
 
+/// GET a URL through the system `curl` binary. Used by feed fallbacks that
+/// need a plain HTTPS JSON call rather than yt-dlp.
+pub fn http_get(url: &str, timeout: Duration) -> Result<String, String> {
+    let mut cmd = Command::new("curl");
+    cmd.args([
+        "-fsSL",
+        "--max-time",
+        &timeout.as_secs().max(1).to_string(),
+        "-A",
+        "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0 Safari/537.36",
+        url,
+    ]);
+    let out = run_timeout(cmd, timeout + Duration::from_secs(5))
+        .map_err(|e| text::fmt("errors.spawn_failed", &[("error", &e)]))?;
+    if out.timed_out {
+        return Err(text::get("errors.feed_timeout").to_string());
+    }
+    if !out.ok() {
+        let err = short_error(&out.stderr_text());
+        return Err(if err.is_empty() {
+            format!("curl exit {}", out.code)
+        } else {
+            err
+        });
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
 /// Metadata a flat-playlist entry does not carry (author, length, counts).
 /// Fetched lazily for the reel that is actually playing.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Meta {
     pub author: Option<String>,
     pub duration: Option<f64>,
@@ -372,7 +384,7 @@ fn parse_num(s: &str) -> Option<u64> {
     s.parse::<u64>().ok()
 }
 
-fn parse_meta_text(text: &str) -> Meta {
+pub fn parse_meta_text(text: &str) -> Meta {
     let line = text.lines().next().unwrap_or("");
     let mut parts = line.split('\t');
     let author = parts
@@ -397,28 +409,6 @@ fn parse_meta_text(text: &str) -> Meta {
         views,
         likes,
     }
-}
-
-/// Resolve display metadata for one reel. Blocking; runs on a worker thread.
-pub fn fetch_meta(url: &str, auth: &[String]) -> Result<Meta, String> {
-    let mut cmd = Command::new("yt-dlp");
-    cmd.args(base_args());
-    cmd.args(auth);
-    cmd.args([
-        "--no-playlist",
-        "--skip-download",
-        "--print",
-        "%(channel,uploader,creator)s\t%(duration)s\t%(view_count)s\t%(like_count)s",
-        url,
-    ]);
-    let out = run_timeout(cmd, Duration::from_secs(40))?;
-    if out.timed_out {
-        return Err(text::get("errors.meta_timeout").to_string());
-    }
-    if !out.ok() {
-        return Err(short_error(&out.stderr_text()));
-    }
-    Ok(parse_meta_text(&String::from_utf8_lossy(&out.stdout)))
 }
 
 /// Open a URL in the desktop browser. Fire and forget.

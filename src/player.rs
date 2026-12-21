@@ -8,11 +8,12 @@
 //! ffmpeg blocks on its stdout pipe whenever the UI is not consuming at the
 //! target fps.
 
+use std::collections::HashMap;
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 
 use crate::audio::Audio;
@@ -25,17 +26,38 @@ pub enum PlayerMsg {
     Failed(String),
     /// Non-fatal playback note, e.g. audio was requested but no track played.
     Notice(String),
+    /// Metadata yt-dlp returned alongside the resolved stream URLs.
+    Resolved(ytdlp::Meta),
 }
 
-/// Prefer 360p mp4 (video-only is fine, terminals are muted), fall back to any
-/// progressive stream for extractors that only serve muxed formats.
-pub const FORMAT_SELECTOR: &str = "bv*[height<=360][ext=mp4]/bv*[height<=360]/b[height<=360]/bv*[height<=480][ext=mp4]/bv*[height<=480]/b[height<=480]/bv*/b*";
-/// Audio-only resolve: prefer m4a, fall back to any best audio or muxed format.
-pub const AUDIO_FORMAT_SELECTOR: &str = "ba[ext=m4a]/ba/b";
+/// Video + audio selector: one yt-dlp call yields both tracks. Prefers a small
+/// mp4 video with m4a audio, then any video + audio, then a progressive
+/// (muxed) stream for extractors that only serve those.
+pub const FORMAT_SELECTOR: &str = "bv*[height<=360][ext=mp4]+ba[ext=m4a]/bv*[height<=360]+ba/b[height<=360]/bv*[height<=480][ext=mp4]+ba[ext=m4a]/bv*[height<=480]+ba/b[height<=480]/bv*+ba/b";
+
+/// Direct media URLs for one reel plus the metadata yt-dlp already extracted.
+/// `audio_url` is the separate audio-only track, or the video URL itself when
+/// the resolved stream is progressive (muxed); None means the reel is silent.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Resolved {
+    pub video_url: String,
+    pub video_headers: String,
+    pub audio_url: Option<String>,
+    pub audio_headers: String,
+    pub meta: ytdlp::Meta,
+}
+
+/// Signal sent to the UI when the prefetch worker finishes one reel.
+#[derive(Clone, Debug)]
+pub struct PrefetchMsg {
+    pub url: String,
+    pub ok: bool,
+    pub meta: Option<ytdlp::Meta>,
+}
 
 struct Shared {
     pids: Mutex<Vec<u32>>,
-    stop: AtomicBool,
+    stop: Arc<AtomicBool>,
     paused: AtomicBool,
     muted: AtomicBool,
     volume: AtomicU32,
@@ -91,9 +113,18 @@ fn spawn_tracked(cmd: &mut Command, shared: &Shared) -> std::io::Result<Child> {
 impl Player {
     /// Start decoding `url` at `w`×`h` pixels (h must be even) and `fps` frames
     /// per second. `auth` is the yt-dlp login argument list for the platform.
-    /// The decoder thread also resolves and starts the audio track through
-    /// mpv/ffplay; muting happens in the player, not by skipping the resolve.
-    pub fn start(url: &str, auth: &[String], w: u32, h: u32, fps: u8) -> Result<Player, String> {
+    /// When `prefetched` is given its URLs are used as-is (no resolve wait);
+    /// otherwise the decoder thread resolves video + audio in one yt-dlp call.
+    /// Audio plays through mpv/ffplay when the resolved stream has sound.
+    pub fn start(
+        url: &str,
+        auth: &[String],
+        w: u32,
+        h: u32,
+        fps: u8,
+        prefetched: Option<Resolved>,
+        cache: Option<Arc<ResolveCache>>,
+    ) -> Result<Player, String> {
         if !ytdlp::has("yt-dlp") {
             return Err(text::get("dependencies.ytdlp_missing").to_string());
         }
@@ -105,7 +136,7 @@ impl Player {
         let (tx, rx) = sync_channel::<PlayerMsg>(2);
         let shared = Arc::new(Shared {
             pids: Mutex::new(Vec::new()),
-            stop: AtomicBool::new(false),
+            stop: Arc::new(AtomicBool::new(false)),
             paused: AtomicBool::new(false),
             muted: AtomicBool::new(false),
             volume: AtomicU32::new(100),
@@ -124,6 +155,8 @@ impl Player {
                     w,
                     h,
                     fps.clamp(4, 24),
+                    prefetched,
+                    cache,
                     tx,
                     thread_shared,
                     thread_slot,
@@ -193,19 +226,11 @@ impl Drop for Player {
     }
 }
 
-/// Resolve a reel to a direct media URL plus HTTP headers. yt-dlp runs once,
-/// prints `url` and `http_headers` JSON, and exits — its Python process is not
-/// kept alive for the length of playback.
-fn resolve(url: &str, auth: &[String], shared: &Arc<Shared>) -> Result<(String, String), String> {
-    resolve_format(url, auth, shared, FORMAT_SELECTOR)
-}
-
-fn resolve_format(
-    url: &str,
-    auth: &[String],
-    shared: &Arc<Shared>,
-    selector: &str,
-) -> Result<(String, String), String> {
+/// Resolve a reel to direct media URLs in one yt-dlp call. The video and audio
+/// stream selectors are combined, so yt-dlp prints the video URL, the audio URL
+/// (or NA when the chosen stream is muxed) and the metadata the flat playlist
+/// did not carry. Blocking; runs on a decoder or prefetch worker thread.
+fn resolve(url: &str, auth: &[String], shared: &Arc<Shared>) -> Result<Resolved, String> {
     let mut yt = Command::new("yt-dlp");
     yt.args(ytdlp::base_args());
     yt.args(auth);
@@ -214,11 +239,23 @@ fn resolve_format(
         "--quiet",
         "--no-progress",
         "-f",
-        selector,
+        FORMAT_SELECTOR,
+        "--print",
+        "%(requested_formats.0.url)s",
+        "--print",
+        "%(requested_formats.0.http_headers)j",
+        "--print",
+        "%(requested_formats.1.url)s",
+        "--print",
+        "%(requested_formats.1.http_headers)j",
         "--print",
         "%(url)s",
         "--print",
         "%(http_headers)j",
+        "--print",
+        "%(acodec)s",
+        "--print",
+        "%(channel)s\t%(duration)s\t%(view_count)s\t%(like_count)s",
         url,
     ]);
     yt.stdin(Stdio::null())
@@ -294,13 +331,301 @@ fn resolve_format(
         return Err(ytdlp::short_error(&String::from_utf8_lossy(&stderr)));
     }
     let text = String::from_utf8_lossy(&stdout);
-    let mut lines = text.lines();
-    let media_url = lines.next().unwrap_or("").trim().to_string();
-    if !(media_url.starts_with("http://") || media_url.starts_with("https://")) {
-        return Err(text::get("errors.no_media_url").to_string());
+    let lines: Vec<&str> = text.lines().collect();
+    let at = |i: usize| lines.get(i).map(|s| s.trim()).unwrap_or("");
+    let http = |i: usize| {
+        let l = at(i);
+        if l.starts_with('{') {
+            build_headers(l)
+        } else {
+            String::new()
+        }
+    };
+    let split_v = at(0);
+    let split_a = at(2);
+    let single_url = at(4);
+    let single_headers = http(5);
+    let acodec = at(6);
+    let meta = ytdlp::parse_meta_text(at(7));
+
+    if split_v.starts_with("http://") || split_v.starts_with("https://") {
+        let audio = if split_a.starts_with("http://") || split_a.starts_with("https://") {
+            Some((split_a.to_string(), http(3)))
+        } else {
+            None
+        };
+        Ok(Resolved {
+            video_url: split_v.to_string(),
+            video_headers: http(1),
+            audio_url: audio.as_ref().map(|(u, _)| u.clone()),
+            audio_headers: audio.map(|(_, h)| h).unwrap_or_default(),
+            meta,
+        })
+    } else if single_url.starts_with("http://") || single_url.starts_with("https://") {
+        // Progressive stream: the same URL carries picture and sound.
+        let has_audio = !acodec.is_empty() && acodec != "none" && acodec != "NA";
+        Ok(Resolved {
+            video_url: single_url.to_string(),
+            video_headers: single_headers.clone(),
+            audio_url: has_audio.then(|| single_url.to_string()),
+            audio_headers: if has_audio {
+                single_headers
+            } else {
+                String::new()
+            },
+            meta,
+        })
+    } else {
+        Err(text::get("errors.no_media_url").to_string())
     }
-    let headers = lines.next().map(build_headers).unwrap_or_default();
-    Ok((media_url, headers))
+}
+
+/// Per-item cache of resolved streams and which items were already attempted.
+/// Owned by the App's prefetch worker; lookups are synchronous under a short
+/// lock so the UI thread never waits on a resolve if one is already done.
+#[derive(Default)]
+pub struct ResolveCache {
+    inner: Mutex<CacheInner>,
+}
+
+#[derive(Default)]
+struct CacheInner {
+    ready: HashMap<String, Resolved>,
+    attempted: std::collections::HashSet<String>,
+}
+
+impl ResolveCache {
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self::default())
+    }
+
+    pub fn get(&self, url: &str) -> Option<Resolved> {
+        self.inner.lock().ok()?.ready.get(url).cloned()
+    }
+
+    /// Record a successful resolve; returns false if this URL was already cached.
+    pub fn insert(&self, url: &str, r: Resolved) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        if g.ready.contains_key(url) {
+            return false;
+        }
+        g.attempted.insert(url.to_string());
+        g.ready.insert(url.to_string(), r);
+        true
+    }
+
+    /// Mark a URL as attempted (success or failure) if not seen before.
+    pub fn claim(&self, url: &str) -> bool {
+        let Ok(mut g) = self.inner.lock() else {
+            return false;
+        };
+        if g.attempted.contains(url) {
+            return false;
+        }
+        g.attempted.insert(url.to_string());
+        true
+    }
+
+    /// True when a URL was queued, resolved, or failed before.
+    pub fn has_attempted(&self, url: &str) -> bool {
+        match self.inner.lock() {
+            Ok(g) => g.attempted.contains(url),
+            Err(_) => true,
+        }
+    }
+
+    /// Forget everything (new feed, changed login): cached URLs may be stale.
+    pub fn clear(&self) {
+        if let Ok(mut g) = self.inner.lock() {
+            g.ready.clear();
+            g.attempted.clear();
+        }
+    }
+}
+
+/// One job for the prefetch worker: resolve one item URL with the given auth.
+struct PrefetchJob {
+    url: String,
+    auth: Vec<String>,
+}
+
+type PrefetchNotify = Box<dyn Fn(PrefetchMsg) + Send + Sync + 'static>;
+
+/// Background resolvers: `PREFETCH_WORKERS` threads work through a FIFO queue
+/// so the next few reels resolve in parallel and are ready before the user
+/// scrolls to them. Failures are skipped (the item resolves on demand if
+/// opened). Three workers cover the look-ahead window in about one resolve.
+pub const PREFETCH_WORKERS: usize = 3;
+
+pub struct Prefetcher {
+    queue: Arc<(Mutex<PrefetchQueue>, Condvar)>,
+    cache: Arc<ResolveCache>,
+    stop: Arc<AtomicBool>,
+    joins: Vec<JoinHandle<()>>,
+}
+
+#[derive(Default)]
+struct PrefetchQueue {
+    jobs: std::collections::VecDeque<PrefetchJob>,
+    shutdown: bool,
+}
+
+impl Prefetcher {
+    pub fn start(
+        cache: Arc<ResolveCache>,
+        notify: impl Fn(PrefetchMsg) + Send + Sync + 'static,
+    ) -> Prefetcher {
+        let queue: Arc<(Mutex<PrefetchQueue>, Condvar)> =
+            Arc::new((Mutex::new(PrefetchQueue::default()), Condvar::new()));
+        let stop = Arc::new(AtomicBool::new(false));
+        let q = Arc::clone(&queue);
+        let c = Arc::clone(&cache);
+        let st = Arc::clone(&stop);
+        let notify: Arc<PrefetchNotify> = Arc::new(Box::new(notify));
+        let mut joins = Vec::with_capacity(PREFETCH_WORKERS);
+        for i in 0..PREFETCH_WORKERS {
+            let q = Arc::clone(&q);
+            let c = Arc::clone(&c);
+            let st = Arc::clone(&st);
+            let n = Arc::clone(&notify);
+            if let Ok(j) = thread::Builder::new()
+                .name(format!("prefetch-{i}"))
+                .spawn(move || prefetch_worker(q, c, st, n))
+            {
+                joins.push(j);
+            }
+        }
+        Prefetcher {
+            queue,
+            cache,
+            stop,
+            joins,
+        }
+    }
+
+    /// Queue items to resolve, nearest-next first. Items already cached or
+    /// attempted are skipped; duplicates in the queue are dropped.
+    pub fn enqueue(&self, urls: &[String], auth: &[String]) {
+        let (lock, cv) = &*self.queue;
+        let Ok(mut q) = lock.lock() else {
+            return;
+        };
+        for u in urls {
+            if q.jobs.len() >= 16 {
+                break;
+            }
+            if q.jobs.iter().any(|j| &j.url == u) || self.cache.has_attempted(u) {
+                continue;
+            }
+            q.jobs.push_back(PrefetchJob {
+                url: u.clone(),
+                auth: auth.to_vec(),
+            });
+        }
+        if !q.jobs.is_empty() {
+            cv.notify_all();
+        }
+    }
+
+    /// Drop everything still queued (platform switch, feed reload, demo).
+    pub fn clear(&self) {
+        if let Ok(mut q) = self.queue.0.lock() {
+            q.jobs.clear();
+        }
+    }
+
+    pub fn shutdown(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        {
+            let (lock, cv) = &*self.queue;
+            if let Ok(mut q) = lock.lock() {
+                q.shutdown = true;
+                q.jobs.clear();
+            }
+            cv.notify_all();
+        }
+        for j in self.joins.drain(..) {
+            let _ = j.join();
+        }
+    }
+}
+
+impl Drop for Prefetcher {
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+fn prefetch_worker(
+    queue: Arc<(Mutex<PrefetchQueue>, Condvar)>,
+    cache: Arc<ResolveCache>,
+    stop: Arc<AtomicBool>,
+    notify: Arc<PrefetchNotify>,
+) {
+    let (lock, cv) = &*queue;
+    let shared = Arc::new(Shared {
+        pids: Mutex::new(Vec::new()),
+        stop: Arc::clone(&stop),
+        paused: AtomicBool::new(false),
+        muted: AtomicBool::new(false),
+        volume: AtomicU32::new(100),
+    });
+    loop {
+        let job = {
+            let Ok(mut q) = lock.lock() else {
+                break;
+            };
+            loop {
+                if q.shutdown || stop.load(Ordering::SeqCst) {
+                    return;
+                }
+                if let Some(job) = q.jobs.pop_front() {
+                    break Some(job);
+                }
+                q = match cv.wait(q) {
+                    Ok(g) => g,
+                    Err(_) => return,
+                };
+            }
+        };
+        let Some(job) = job else {
+            continue;
+        };
+        // Another resolve (the decoder's on-demand path) may have finished or
+        // claimed it while it sat in the queue.
+        if let Some(r) = cache.get(&job.url) {
+            notify(PrefetchMsg {
+                url: job.url,
+                ok: true,
+                meta: Some(r.meta),
+            });
+            continue;
+        }
+        if !cache.claim(&job.url) {
+            continue;
+        }
+        match resolve(&job.url, &job.auth, &shared) {
+            Ok(r) => {
+                let inserted = cache.insert(&job.url, r.clone());
+                notify(PrefetchMsg {
+                    url: job.url,
+                    ok: inserted,
+                    meta: Some(r.meta),
+                });
+            }
+            Err(_) => {
+                if !stop.load(Ordering::SeqCst) {
+                    notify(PrefetchMsg {
+                        url: job.url,
+                        ok: false,
+                        meta: None,
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// ffmpeg's `-headers` argument wants CRLF-terminated "Name: value" lines.
@@ -330,6 +655,8 @@ fn decoder_thread(
     w: u32,
     h: u32,
     fps: u8,
+    prefetched: Option<Resolved>,
+    cache: Option<Arc<ResolveCache>>,
     tx: SyncSender<PlayerMsg>,
     shared: Arc<Shared>,
     slot: Arc<Mutex<Option<Audio>>>,
@@ -338,37 +665,38 @@ fn decoder_thread(
         let _ = tx.send(PlayerMsg::Failed(msg));
     };
 
-    // Stage 1: resolve (short-lived yt-dlp process).
-    let (media_url, headers) = match resolve(url, auth, &shared) {
-        Ok(x) => x,
-        Err(e) => {
-            if !shared.stop.load(Ordering::SeqCst) {
-                fail(&tx, e);
+    // Stage 1: use the prefetched streams when available, else resolve now
+    // (one short-lived yt-dlp process yields video + audio + metadata).
+    let resolved = match prefetched {
+        Some(r) => r,
+        None => match resolve(url, auth, &shared) {
+            Ok(x) => {
+                if let Some(c) = &cache {
+                    c.claim(url);
+                    c.insert(url, x.clone());
+                }
+                x
             }
-            return;
-        }
+            Err(e) => {
+                if let Some(c) = &cache {
+                    c.claim(url);
+                }
+                if !shared.stop.load(Ordering::SeqCst) {
+                    fail(&tx, e);
+                }
+                return;
+            }
+        },
     };
     if shared.stop.load(Ordering::SeqCst) {
         return;
     }
-
-    // Stage 1b: audio-only resolve. A failure here is not fatal — the video
-    // plays silent and the UI shows a note.
-    let audio_track = match resolve_format(url, auth, &shared, AUDIO_FORMAT_SELECTOR) {
-        Ok((a_url, a_headers)) => Some((a_url, a_headers)),
-        Err(e) => {
-            if !shared.stop.load(Ordering::SeqCst) {
-                let _ = tx.send(PlayerMsg::Notice(text::fmt(
-                    "audio.resolve_failed",
-                    &[("error", &e)],
-                )));
-            }
-            None
-        }
-    };
-    if shared.stop.load(Ordering::SeqCst) {
-        return;
-    }
+    let _ = tx.send(PlayerMsg::Resolved(resolved.meta.clone()));
+    let (media_url, headers) = (&resolved.video_url, &resolved.video_headers);
+    let audio_track = resolved
+        .audio_url
+        .as_ref()
+        .map(|u| (u.as_str(), resolved.audio_headers.as_str()));
 
     // Stage 2: ffmpeg decodes the direct URL into fixed-size RGB24 frames.
     let vf = format!("scale={w}:{h}:flags=fast_bilinear");
@@ -389,10 +717,10 @@ fn decoder_thread(
         "1",
     ]);
     if !headers.is_empty() {
-        ff.args(["-headers", &headers]);
+        ff.args(["-headers", headers]);
     }
     ff.args([
-        "-i", &media_url, "-an", "-vf", &vf, "-r", &rate, "-f", "rawvideo", "-pix_fmt", "rgb24",
+        "-i", media_url, "-an", "-vf", &vf, "-r", &rate, "-f", "rawvideo", "-pix_fmt", "rgb24",
         "-threads", "1", "pipe:1",
     ]);
     ff.stdin(Stdio::null())
@@ -421,7 +749,7 @@ fn decoder_thread(
         let muted = shared.muted.load(Ordering::SeqCst);
         let paused = shared.paused.load(Ordering::SeqCst);
         let volume = shared.volume.load(Ordering::SeqCst).min(100) as u8;
-        match Audio::start(&a_url, &a_headers, muted, volume, paused) {
+        match Audio::start(a_url, a_headers, muted, volume, paused) {
             Ok(a) => {
                 if let Ok(mut guard) = slot.lock() {
                     *guard = Some(a);
@@ -489,14 +817,27 @@ mod tests {
     }
 
     #[test]
-    fn audio_selector_prefers_m4a_then_falls_back() {
-        assert_eq!(AUDIO_FORMAT_SELECTOR, "ba[ext=m4a]/ba/b");
-        assert!(FORMAT_SELECTOR.contains("bv*[height<=360]"));
+    fn format_selector_pairs_small_mp4_video_with_m4a_audio() {
+        assert!(FORMAT_SELECTOR.starts_with("bv*[height<=360][ext=mp4]+ba[ext=m4a]"));
+        assert!(FORMAT_SELECTOR.contains("/bv*[height<=360]+ba/b[height<=360]"));
+        assert!(FORMAT_SELECTOR.ends_with("/bv*+ba/b"));
     }
 
     #[test]
-    fn format_selector_prefers_small_mp4() {
-        assert!(FORMAT_SELECTOR.starts_with("bv*[height<=360][ext=mp4]"));
-        assert!(FORMAT_SELECTOR.ends_with("/bv*/b*"));
+    fn cache_remembers_attempts_and_results() {
+        let c = ResolveCache::default();
+        assert!(!c.has_attempted("u"));
+        assert!(c.claim("u"));
+        assert!(!c.claim("u"));
+        assert!(c.has_attempted("u"));
+        assert!(c.get("u").is_none());
+        let r = Resolved {
+            video_url: "https://v".into(),
+            audio_url: Some("https://a".into()),
+            ..Default::default()
+        };
+        assert!(c.insert("v", r.clone()));
+        assert!(!c.insert("v", r.clone()));
+        assert_eq!(c.get("v"), Some(r));
     }
 }
