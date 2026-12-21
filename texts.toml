@@ -1,0 +1,335 @@
+# brainrot — all user-facing copy lives here.
+# Edit freely; the app picks the file up on next start, no rebuild needed.
+# Placeholders like {name} are filled at runtime. Keys left out fall back to
+# the copy built into the binary.
+#
+# Shortcut lists and help lines use one entry per row; lines in `keys` and
+# `tips` are written as "key|description".
+
+[branding]
+name = "brainrot-cli"
+cli_name = "brainrot-cli"
+tagline = "// short form content in the terminal"
+
+[interface]
+too_small_title = "terminal is too smawl"
+too_small_body = "{name} needs at least {w} x {h}"
+platform_youtube_label = "youtube shorts"
+platform_tiktok_label = "tiktok"
+platform_instagram_label = "reels"
+platform_youtube_short = "YT"
+platform_tiktok_short = "TT"
+platform_instagram_short = "IG"
+tab_youtube = "YT SHORTS"
+tab_tiktok = "TIKTOK"
+tab_instagram = "IG REELS"
+account_line = "{dot} {platform} {summary}"
+dash = "—"
+
+[sidebar]
+now_playing = "NOW PLAYING"
+badge_paused = "PAUSE"
+badge_live = "LIVE"
+badge_sim = "SIM"
+badge_tuning = "TUNE"
+badge_idle = "IDLE"
+stats_both = "▶ {views}  ♥ {likes}"
+stats_views = "▶ {views}"
+stats_likes = "♥ {likes}"
+stats_none = "no stats"
+reel_counter = "REEL {index} of {total}{suffix}"
+reel_demo_suffix = " · demo"
+liked = "♥ LIKED"
+like_hint = "♡ like  [f]"
+saved = "★ SAVED"
+save_hint = "☆ save  [b]"
+loading = "loading feed…"
+feed_unavailable = "feed unavailable"
+accounts = "ACCOUNTS  [l]"
+meta_line = "{platform} · {target}"
+vitals = "VITALS"
+vital_rss = "rss"
+vital_fps = "fps"
+vital_mode = "mode"
+vital_uptime = "uptime"
+keys = "KEYS"
+toast_unliked = "unliked"
+toast_liked = "♥ liked — saved to config"
+toast_unsaved = "removed from bookmarks"
+toast_saved = "★ saved to bookmarks"
+toast_opened = "opened in browser"
+toast_demo_nothing = "demo reel — nothing to open"
+
+[playback]
+tag_paused = " PAUSED "
+tag_replay = " REPLAY · space "
+loading_feed = "{spin} LOADING FEED"
+loading_feed_note = "yt-dlp is fetching…"
+tuning = "{spin} TUNING IN"
+tuning_chain = "yt-dlp → ffmpeg"
+tuning_note = "buffering stream…"
+time_both = " {elapsed} / {total}"
+time_elapsed = " {elapsed}"
+status_paused = "PAUSED — space"
+status_ended = "ENDED — space replays"
+status_live = "LIVE {width}x{height} {fps}fps"
+status_sim = "SIM · zero-network reel"
+status_connecting = "connecting stream…"
+status_paused_toast = "paused — space to resume"
+status_playing = "playing"
+fallback = "can't stream ({error}) — sim reel engaged"
+mode_paused = "paused"
+mode_live = "live · ffmpeg"
+mode_sim = "sim · in-process"
+mode_connecting = "connecting"
+mode_idle = "idle"
+
+[metadata]
+unknown_author = "@unknown"
+untitled_reel = "(untitled reel)"
+empty_playlist = "(empty playlist)"
+duration_unknown = "--:--"
+na = "n/a"
+
+[up_next]
+title = "UP NEXT"
+empty = "—"
+item_title = "{n}. {title}"
+item_sub = "   {author} · {duration}"
+
+[shortcuts]
+footer_wide = " ↑↓ wheel scroll · ←→ / tab platform · 1-3 jump · space pause · a autoplay · f like · b save · l login · r reload · t target · d demo · o open · ? help · q quit "
+footer_medium = " ↑↓ wheel · ←→ platform · space pause · a autoplay · f like · b save · l login · r reload · d demo · ? help · q quit "
+footer_narrow = " ↑↓ wheel · ←→ plat · space · l login · d demo · ? help · q quit "
+tips = [
+  "d|demo feed",
+  "r|reload feed",
+  "t|change target",
+  "o|open in browser",
+]
+keys_panel = [
+  "↑↓ wheel|scroll",
+  "←→ tab|platform",
+  "space|pause",
+  "a|autoplay",
+  "f / b|like / save",
+  "l|login",
+  "?|help",
+]
+prompt_hint = "Enter apply · Esc cancel · Ctrl+U clear"
+
+[login]
+title = "LOGIN MANAGER"
+row_platform = "platform"
+row_method = "method"
+row_browser = "browser"
+row_file = "file"
+row_user = "username"
+row_pass = "password"
+choice = "‹ {value} ›"
+empty_field = "(empty - enter to type)"
+testing = "{spin} testing login…"
+test_button = "▶ test & save login"
+status_verified = "logged in - credentials verified"
+status_unverified = "configured - press Test & Save to verify"
+status_anonymous = "not logged in (anonymous access)"
+hint_editing = "type value · enter commit · esc cancel edit"
+hint_browsing = "↑↓ row · ←→ change · enter edit/run · esc close"
+method_none = "no login"
+method_browser = "browser cookies"
+method_file = "cookies.txt file"
+method_password = "username + password"
+summary_none = "no login"
+summary_browser = "cookies from {browser}"
+summary_cookies_empty = "cookies.txt (path not set)"
+summary_cookies_file = "cookies file {path}"
+summary_no_user = "(no user)"
+summary_password = "{user} / {mask}"
+result_ok = "ok — {platform} accepted the login ({method}); probe returned {title}"
+result_anonymous = "no login configured — {platform} reachable anonymously; probe returned {title}"
+result_failed = "failed — {error}"
+no_ytdlp = "yt-dlp not found in PATH — nothing to test with"
+
+[settings]
+target_title = "SET TARGET · {platform}"
+target_hint_youtube = "hashtag, @handle, or full feed URL — e.g. brainrot"
+target_hint_tiktok = "hashtag or full feed URL — e.g. brainrot"
+target_hint_instagram = "#tag, @handle or full URL — e.g. #brainrot or @natgeo"
+target_applied = "target → {platform} ({target})"
+loading_feed = "loading {platform} feed…"
+demo_loaded = "demo feed — procedural reels, zero network"
+autoplay_on = "autoplay on"
+autoplay_off = "autoplay off"
+
+[errors]
+card_title = "FEED UNAVAILABLE"
+card_action_login = "l  login / cookies"
+card_action_demo = "d  demo feed"
+card_action_retry = "r  retry"
+no_reels_title = "NO REELS"
+no_reels_action_load = "r  load feed"
+no_reels_action_demo = "d  demo feed"
+feed_empty = "feed returned no reels"
+feed_unavailable_status = "{platform} feed unavailable — d for demo, l for login"
+feed_no_reels = "yt-dlp returned 0 reels for {target}"
+feed_timeout = "feed request timed out after 45s"
+feed_bad_json = "bad feed JSON: {error}"
+feed_no_playlist = "yt-dlp returned no playlist"
+probe_timeout = "timed out after 35s"
+meta_timeout = "metadata probe timed out"
+resolve_timeout = "stream resolve timed out after 30s"
+resolve_cancelled = "resolve cancelled"
+no_media_url = "resolver returned no media URL"
+decoder_exited = "decoder exited before the first frame"
+decoder_no_frames = "decoder produced no frames"
+decoder_timeout = "stream timed out after 25s"
+decoder_thread_spawn = "spawn decoder thread: {error}"
+spawn_failed = "spawn failed: {error}"
+wait_failed = "wait failed: {error}"
+no_stdout_pipe = "no stdout pipe"
+no_stderr_pipe = "no stderr pipe"
+ytdlp_failed = "yt-dlp failed"
+ytdlp_spawn_failed = "yt-dlp spawn failed: {error}"
+ytdlp_stdout = "yt-dlp stdout unavailable"
+ytdlp_stderr = "yt-dlp stderr unavailable"
+ffmpeg_spawn_failed = "ffmpeg spawn failed: {error}"
+ffmpeg_stdout = "ffmpeg stdout unavailable"
+config_unreadable = "config unreadable ({error}); backed up to {path}"
+config_save = "config save failed: {error}"
+config_mkdir = "mkdir {path}: {error}"
+config_write = "write {path}: {error}"
+config_rename = "rename {path}: {error}"
+arg_needs_value = "{name} needs a value"
+unknown_platform = "unknown platform '{value}' (youtube|tiktok|instagram)"
+bad_fps = "bad --fps value '{value}'"
+fps_range = "--fps must be between 4 and 24"
+unknown_argument = "unknown argument '{argument}'"
+terminal = "terminal error: {error}"
+texts_unreadable = "texts.toml unreadable ({error}); using built-in defaults"
+
+[dependencies]
+ytdlp_missing = "yt-dlp not found in PATH"
+ffmpeg_missing = "ffmpeg not found in PATH"
+
+[demo]
+youtube_1_title = "your brain after fourteen seconds of this"
+youtube_1_author = "sigma_capybara"
+youtube_2_title = "italian brainrot, but every letter is bass boosted"
+youtube_2_author = "bombardiro_daily"
+youtube_3_title = "every skibidi toilet, ranked by aura"
+youtube_3_author = "ohio_final_boss"
+youtube_4_title = "forty-seven mozzarella sticks at 3am (gone wrong)"
+youtube_4_author = "nyquil_dreams"
+youtube_5_title = "the rizzler teaches mewing (real)"
+youtube_5_author = "mewing_cat"
+youtube_6_title = "the lore of a nine-second clip, explained for eighteen seconds"
+youtube_6_author = "lore_gremlin"
+youtube_7_title = "roomba vs roomba with a thousand aura"
+youtube_7_author = "vacuum_arc"
+youtube_8_title = "tung tung tung sahur, but it's my alarm clock"
+youtube_8_author = "alarmcore"
+tiktok_1_title = "day four of mewing until my jaw files a complaint"
+tiktok_1_author = "jawline_arc"
+tiktok_2_title = "cooking with a brainrot: tralala risotto"
+tiktok_2_author = "tralalero_kitchen"
+tiktok_3_title = "the forbidden ohio dance (do not try)"
+tiktok_3_author = "negative_aura_king"
+tiktok_4_title = "the group chat sees your search history"
+tiktok_4_author = "ratio_queen"
+tiktok_5_title = "i let the algorithm pick my lunch"
+tiktok_5_author = "chronically_online"
+tiktok_6_title = "fake wolf cut tutorial (i have no hair)"
+tiktok_6_author = "barber_of_doom"
+tiktok_7_title = "rating my followers' sleep paralysis demons"
+tiktok_7_author = "dream_reviewer"
+tiktok_8_title = "signing up for a marathon at 2am"
+tiktok_8_author = "future_me_problem"
+instagram_1_title = "aesthetic morning routine (woke up at 4pm)"
+instagram_1_author = "soft_launch_girl"
+instagram_2_title = "sales pitch for a rock i found"
+instagram_2_author = "geology_hustler"
+instagram_3_title = "gym mirror check, but the mirror is honest"
+instagram_3_author = "protein_shake_era"
+instagram_4_title = "my houseplant has more followers than me"
+instagram_4_author = "monstera_ceo"
+instagram_5_title = "seven habits of highly unbothered capybaras"
+instagram_5_author = "capybara_wellness"
+instagram_6_title = "unboxing a package i definitely didn't order"
+instagram_6_author = "prime_impulse"
+instagram_7_title = "storytime: i became a meme at work by accident"
+instagram_7_author = "corporate_lore"
+instagram_8_title = "espresso with zero skill and maximum confidence"
+instagram_8_author = "cursed_barista"
+
+[help]
+title = "? HELP"
+lines = [
+  "SCROLL    ↑ ↓  k j  PgUp PgDn  Home End  g G",
+  "          mouse wheel · ← → scroll wheel also switches platform",
+  "PLATFORM  ← →  Tab  Shift-Tab  1 2 3",
+  "PLAYBACK  space pause/replay · a autoplay",
+  "FEED      r reload · t target (tag, @handle, or URL)",
+  "          d demo feed — 8 procedural reels per platform",
+  "ACCOUNT   l login manager (browser cookies, cookies.txt,",
+  "          username + password per platform)",
+  "ENGAGE    f like · b bookmark · o open in browser",
+  "SESSION   ? help · q / Esc quit",
+  "",
+  "LIVE      yt-dlp resolves a ≤360p reel, then exits; ffmpeg",
+  "          decodes it to raw RGB frames → half-block cells.",
+  "          Frames are pulled on demand (two-frame channel), so",
+  "          the decoder sleeps whenever the UI is full.",
+  "FALLBACK  any reel that can't stream drops into the in-process",
+  "          procedural sim. the scroll never stalls.",
+]
+
+[cli]
+help = """
+brainrot — short-form brainrot scroller for the terminal
+
+USAGE:
+    brainrot [OPTIONS]
+
+OPTIONS:
+    -p, --platform <youtube|tiktok|instagram>   start on this platform
+        --demo                                  start on the built-in demo feed, no network
+        --fps <4-24>                            decode and render frame rate (default 12)
+        --target <tag|@handle|url>              feed target for the starting platform
+        --check                                 print environment status and exit
+    -h, --help                                  show this help
+    -V, --version                               show version
+
+ENV:
+    BRAINROT_CONFIG     config file path (default: <config dir>/brainrot/config.json)
+    BRAINROT_TEXTS      texts file path (default: ./texts.toml, then next to the binary)
+
+KEYS (in app):
+    ↑ ↓ / k j / mouse wheel   scroll reels        ← → / Tab / 1 2 3   switch platform
+    PgUp PgDn Home End g G    jump                space               pause / replay
+    l  login manager          t  feed target      r  reload feed      d  demo feed
+    f  like                   b  bookmark         o  open in browser  a  autoplay
+    ?  help                   q / Esc  quit
+
+EXTERNAL TOOLS:
+    yt-dlp  resolves feeds and streams a ≤360p reel   (needed for live feeds)
+    ffmpeg  decodes the stream to raw RGB frames      (needed for live playback)
+    node    optional JS runtime for yt-dlp's YouTube challenges
+"""
+version_line = "{name} {version}"
+check_brand = "brainrot"
+check_config = "config"
+check_platform = "platform"
+check_target = "target"
+check_ytdlp = "yt-dlp"
+check_ffmpeg = "ffmpeg"
+check_node = "node"
+check_rss = "rss"
+check_warning = "warning"
+check_hint = "hint"
+state_logged_in = "logged in"
+state_unverified = "configured, unverified"
+state_anonymous = "anonymous"
+missing = "MISSING"
+node_missing = "not found (optional)"
+na = "n/a"
+hint_install = "install yt-dlp for live feeds; --demo / d works without it"
