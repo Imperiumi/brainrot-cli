@@ -1,10 +1,9 @@
-# brainrot
+# brainrot-cli
 
-A short-form video scroller that lives in the terminal — TikTok, YouTube Shorts and
-Instagram Reels, one reel per screen, scroll with the mouse wheel or the arrow
-keys. Written in Rust with `crossterm` + `serde_json` + `toml` and nothing else.
+a short-form content scroller that lives in the terminal - tiktok, yt shorts and
+reels. scroll with the mouse wheel or the arrow keys. written in rust with `crossterm` + `serde_json` + `toml`.
 
-Measured on the release build (Linux, 116×34 terminal):
+measured on the release build (linux, 116×34 terminal):
 
 | | |
 |---|---|
@@ -30,16 +29,16 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
   brainrot (≈4 MB) and ffmpeg (≈1–3 % of one core incl. startup, one thread) — no Python downloader
   sitting in the pipeline for the length of the video.
 
-- **Playback is on demand.** The decoder thread pushes frames into a bounded
+- **playback is on demand.** the decoder thread pushes frames into a bounded
   channel of two; the UI pulls one per tick. When the UI is busy (or paused) the
   channel fills and `ffmpeg` blocks on its pipe, so no frames are decoded that
   are not shown. Paused really means paused.
-- **Nothing is written to disk.** Streams go pipe-to-pipe, no temp files.
-- **Sim fallback.** A reel that cannot be streamed (offline, yt-dlp broken,
+- **nothing is written to disk.** streams go pipe-to-pipe, no temp files.
+- **sim fallback.** a reel that cannot be streamed (offline, yt-dlp broken,
   login missing, extractor changed) switches to an in-process procedural reel —
-  plasma, orbiting blobs, glitch bursts, all seeded from the reel id. The scroll
-  never stalls. The same generator powers the built-in demo feed (`d` / `--demo`).
-- **Metadata is lazy and sequential.** Flat playlist entries often carry only id
+  plasma, orbiting blobs, glitch bursts, all seeded from the reel id. the scroll
+  never stalls. the same generator powers the built-in demo feed (`d` / `--demo`).
+- **metadata is lazy and sequential.** Flat playlist entries often carry only id
   + title; once a reel starts, one worker thread asks yt-dlp for
   author/length/views/likes for the playing reel and the next few in UP NEXT,
   one at a time. Best effort: a failure leaves placeholders in place.
