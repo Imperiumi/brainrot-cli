@@ -99,9 +99,9 @@ item_title = "{n}. {title}"
 item_sub = "   {author} · {duration}"
 
 [shortcuts]
-footer_wide = " ↑↓ wheel scroll · ←→ / tab platform · 1-3 jump · space pause · a autoplay · m mute · f like · b save · l login · r reload · t target · d demo · o open · ? help · q quit "
-footer_medium = " ↑↓ wheel · ←→ platform · space pause · a autoplay · m mute · f like · b save · l login · r reload · d demo · ? help · q quit "
-footer_narrow = " ↑↓ wheel · ←→ plat · space · l login · d demo · ? help · q quit "
+footer_wide = " ↑↓ wheel scroll · ←→ / tab platform · 1-3 jump · space pause · a autoplay · m mute · +/- volume · f like · b save · l login · r reload · t target · d demo · o open · ? help · q quit "
+footer_medium = " ↑↓ wheel · ←→ platform · space pause · a autoplay · m mute · +/- vol · f like · b save · l login · r reload · d demo · ? help · q quit "
+footer_narrow = " ↑↓ wheel · ←→ plat · space · m mute · +/- vol · l login · d demo · ? help · q quit "
 tips = [
   "d|demo feed",
   "r|reload feed",
@@ -114,6 +114,7 @@ keys_panel = [
   "space|pause",
   "a|autoplay",
   "m|mute",
+  "+ / -|volume",
   "f / b|like / save",
   "l|login",
   "?|help",
@@ -216,7 +217,8 @@ toast_on = "sound on"
 toast_off = "muted"
 off = "off"
 muted = "muted · {backend}"
-playing = "{backend}"
+playing = "{backend} · {volume}%"
+toast_volume = "volume {volume}%"
 no_player = "none (optional — install mpv or ffplay)"
 no_player_toast = "no audio player — install mpv or ffplay"
 
@@ -282,8 +284,9 @@ lines = [
   "          mouse wheel · ← → scroll wheel also switches platform",
   "PLATFORM  ← →  Tab  Shift-Tab  1 2 3",
   "PLAYBACK  space pause/replay · a autoplay · m mute",
+  "          + / - volume (5% steps, remembered in config)",
   "AUDIO     live reels stream sound through mpv (preferred) or",
-  "          ffplay; mute is remembered in config",
+  "          ffplay; mute + volume are remembered in config",
   "FEED      r reload · t target (tag, @handle, or URL)",
   "          d demo feed — 8 procedural reels per platform",
   "ACCOUNT   l login manager (browser cookies, cookies.txt,",
@@ -325,7 +328,7 @@ KEYS (in app):
     PgUp PgDn Home End g G    jump                space               pause / replay
     l  login manager          t  feed target      r  reload feed      d  demo feed
     f  like                   b  bookmark         o  open in browser  a  autoplay
-    m  mute / unmute          ?  help             q / Esc  quit
+    m  mute / unmute          + / -  volume      ?  help             q / Esc  quit
 
 EXTERNAL TOOLS:
     yt-dlp  resolves feeds and streams a ≤360p reel   (needed for live feeds)

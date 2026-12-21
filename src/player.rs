@@ -10,7 +10,7 @@
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
@@ -38,6 +38,7 @@ struct Shared {
     stop: AtomicBool,
     paused: AtomicBool,
     muted: AtomicBool,
+    volume: AtomicU32,
 }
 
 pub struct Player {
@@ -90,16 +91,9 @@ fn spawn_tracked(cmd: &mut Command, shared: &Shared) -> std::io::Result<Child> {
 impl Player {
     /// Start decoding `url` at `w`×`h` pixels (h must be even) and `fps` frames
     /// per second. `auth` is the yt-dlp login argument list for the platform.
-    /// With `want_audio` the decoder thread also resolves and starts the audio
-    /// track through mpv/ffplay; otherwise playback is silent.
-    pub fn start(
-        url: &str,
-        auth: &[String],
-        w: u32,
-        h: u32,
-        fps: u8,
-        want_audio: bool,
-    ) -> Result<Player, String> {
+    /// The decoder thread also resolves and starts the audio track through
+    /// mpv/ffplay; muting happens in the player, not by skipping the resolve.
+    pub fn start(url: &str, auth: &[String], w: u32, h: u32, fps: u8) -> Result<Player, String> {
         if !ytdlp::has("yt-dlp") {
             return Err(text::get("dependencies.ytdlp_missing").to_string());
         }
@@ -114,6 +108,7 @@ impl Player {
             stop: AtomicBool::new(false),
             paused: AtomicBool::new(false),
             muted: AtomicBool::new(false),
+            volume: AtomicU32::new(100),
         });
         let slot: Arc<Mutex<Option<Audio>>> = Arc::new(Mutex::new(None));
         let thread_shared = Arc::clone(&shared);
@@ -129,7 +124,6 @@ impl Player {
                     w,
                     h,
                     fps.clamp(4, 24),
-                    want_audio,
                     tx,
                     thread_shared,
                     thread_slot,
@@ -160,6 +154,19 @@ impl Player {
         if let Ok(mut slot) = self.audio.lock() {
             if let Some(a) = slot.as_mut() {
                 a.set_muted(muted);
+            }
+        }
+    }
+
+    /// Set the audio volume (0..=100; values above 100 are clamped).
+    pub fn set_volume(&self, volume: u8) {
+        let volume = volume.min(100);
+        self.shared
+            .volume
+            .store(u32::from(volume), Ordering::SeqCst);
+        if let Ok(mut slot) = self.audio.lock() {
+            if let Some(a) = slot.as_mut() {
+                a.set_volume(volume);
             }
         }
     }
@@ -323,7 +330,6 @@ fn decoder_thread(
     w: u32,
     h: u32,
     fps: u8,
-    want_audio: bool,
     tx: SyncSender<PlayerMsg>,
     shared: Arc<Shared>,
     slot: Arc<Mutex<Option<Audio>>>,
@@ -346,23 +352,19 @@ fn decoder_thread(
         return;
     }
 
-    // Stage 1b: optional audio-only resolve. A failure here is not fatal — the
-    // video plays silent and the UI shows a note.
-    let audio_track = if want_audio {
-        match resolve_format(url, auth, &shared, AUDIO_FORMAT_SELECTOR) {
-            Ok((a_url, a_headers)) => Some((a_url, a_headers)),
-            Err(e) => {
-                if !shared.stop.load(Ordering::SeqCst) {
-                    let _ = tx.send(PlayerMsg::Notice(text::fmt(
-                        "audio.resolve_failed",
-                        &[("error", &e)],
-                    )));
-                }
-                None
+    // Stage 1b: audio-only resolve. A failure here is not fatal — the video
+    // plays silent and the UI shows a note.
+    let audio_track = match resolve_format(url, auth, &shared, AUDIO_FORMAT_SELECTOR) {
+        Ok((a_url, a_headers)) => Some((a_url, a_headers)),
+        Err(e) => {
+            if !shared.stop.load(Ordering::SeqCst) {
+                let _ = tx.send(PlayerMsg::Notice(text::fmt(
+                    "audio.resolve_failed",
+                    &[("error", &e)],
+                )));
             }
+            None
         }
-    } else {
-        None
     };
     if shared.stop.load(Ordering::SeqCst) {
         return;
@@ -418,7 +420,8 @@ fn decoder_thread(
     if let Some((a_url, a_headers)) = audio_track {
         let muted = shared.muted.load(Ordering::SeqCst);
         let paused = shared.paused.load(Ordering::SeqCst);
-        match Audio::start(&a_url, &a_headers, muted, paused) {
+        let volume = shared.volume.load(Ordering::SeqCst).min(100) as u8;
+        match Audio::start(&a_url, &a_headers, muted, volume, paused) {
             Ok(a) => {
                 if let Ok(mut guard) = slot.lock() {
                     *guard = Some(a);

@@ -297,6 +297,10 @@ fn default_fps() -> u8 {
 fn default_true() -> bool {
     true
 }
+fn default_volume() -> u8 {
+    100
+}
+
 fn default_platform() -> Platform {
     Platform::Youtube
 }
@@ -314,6 +318,9 @@ pub struct Config {
     /// Keep the audio player muted (the reel still streams video + audio).
     #[serde(default)]
     pub mute: bool,
+    /// Audio volume, 0..=100.
+    #[serde(default = "default_volume")]
+    pub volume: u8,
     #[serde(default)]
     pub targets: Targets,
     #[serde(default)]
@@ -332,6 +339,7 @@ impl Default for Config {
             fps: 12,
             autoplay: true,
             mute: false,
+            volume: 100,
             targets: Targets::default(),
             accounts: Accounts::default(),
             liked: Vec::new(),
@@ -343,6 +351,10 @@ impl Default for Config {
 impl Config {
     pub fn clamped_fps(&self) -> u8 {
         self.fps.clamp(4, 24)
+    }
+
+    pub fn clamped_volume(&self) -> u8 {
+        self.volume.min(100)
     }
 }
 
@@ -437,6 +449,7 @@ mod tests {
         assert_eq!(c.fps, 12);
         assert!(c.autoplay);
         assert!(!c.mute);
+        assert_eq!(c.volume, 100);
         assert_eq!(c.targets.youtube, "brainrot");
         assert_eq!(c.targets.tiktok, "brainrot");
         assert_eq!(c.targets.instagram, "brainrot");
@@ -448,6 +461,7 @@ mod tests {
         assert_eq!(c.platform, Platform::Tiktok);
         assert_eq!(c.fps, 12);
         assert!(!c.mute);
+        assert_eq!(c.volume, 100, "old configs default to full volume");
         assert!(c.accounts.tiktok.method.is_none());
     }
 

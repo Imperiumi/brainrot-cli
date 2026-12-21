@@ -14,10 +14,14 @@ mod width;
 mod ytdlp;
 
 use std::process::ExitCode;
+use std::sync::atomic::AtomicBool;
 
 use crate::app::App;
 use crate::config::{Config, Platform};
 use crate::render::fmt_bytes;
+
+/// Set by the SIGTERM/SIGHUP handler; the event loop exits on its next tick.
+pub static TERMINATE: AtomicBool = AtomicBool::new(false);
 
 #[derive(Default)]
 struct Cli {
@@ -174,6 +178,16 @@ fn main() -> ExitCode {
     #[cfg(unix)]
     unsafe {
         libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+        // SIGTERM/SIGHUP flip a flag the event loop checks every tick, so the
+        // terminal is restored and decoder/audio children are torn down.
+        extern "C" fn on_term(_: libc::c_int) {
+            TERMINATE.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_term as *const () as usize;
+        sa.sa_flags = 0;
+        libc::sigaction(libc::SIGTERM, &sa, std::ptr::null_mut());
+        libc::sigaction(libc::SIGHUP, &sa, std::ptr::null_mut());
     }
     let args: Vec<String> = std::env::args().skip(1).collect();
     let cli = match parse_args(&args) {

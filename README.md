@@ -176,7 +176,8 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
   `mpv` (preferred: paused, muted and stopped over its JSON IPC socket) or
   `ffplay` (fallback, ships with ffmpeg: pause stops it, resume restarts it at
   the paused position). playback is muted by default only if you muted it; `m`
-  toggles mute and the choice is saved in config. `--mute` starts muted. reels
+  toggles mute, `+` / `-` (or `=` / `_`) changes volume in 5 % steps, and both
+  are saved in config. `--mute` starts muted. reels
   with no audio track, the sim fallback and the demo feed stay silent. audio is
   best-effort: if the audio resolve or player fails, video still plays and a
   status note explains why.
@@ -233,6 +234,7 @@ options: `-p/--platform youtube|tiktok|instagram`, `--demo`, `--fps 4-24`
 | `space` | pause / resume; replays when a clip ended |
 | `a` | toggle autoplay (advance when a reel ends) |
 | `m` | mute / unmute audio (persisted) |
+| `+` `-` / `=` `_` | volume up / down by 5 % (persisted) |
 | `f` | like / unlike (persisted) |
 | `b` | bookmark / unbookmark (persisted with URL) |
 | `o` | open the current reel in the desktop browser |
@@ -292,6 +294,7 @@ a corrupt file is renamed to `config.json.bak` and defaults are used.
   "fps": 12,
   "autoplay": true,
   "mute": false,
+  "volume": 100,
   "targets": { "youtube": "brainrot", "tiktok": "brainrot", "instagram": "brainrot" },
   "accounts": {
     "youtube":   { "method": { "kind": "none" }, "verified": false, "note": "" },
@@ -353,8 +356,8 @@ install.ps1    windows installer (winget deps + build + install)
 cargo test
 ```
 
-49 unit tests cover text-store loading/overlay/fallback/placeholders, audio
-format selection / IPC path / header joining / mute state, URL
+51 unit tests cover text-store loading/overlay/fallback/placeholders, audio
+format selection / IPC path / header joining / mute state / volume clamping, URL
 building, feed JSON parsing (including malformed input), width/ellipsize/wrap,
 cell diffing and wide-char overwrite, half-block blitting, sim
 determinism/termination, auth-arg mapping, metadata parsing, process timeout

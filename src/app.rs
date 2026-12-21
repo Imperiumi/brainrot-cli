@@ -295,9 +295,10 @@ impl App {
     /// the player name (mpv / ffplay) once one is attached.
     pub fn audio_state(&self) -> String {
         let backend = self.player.as_ref().and_then(|p| p.audio_backend());
+        let volume = self.cfg.clamped_volume().to_string();
         match (self.cfg.mute, backend) {
-            (true, Some(b)) => text::fmt("audio.muted", &[("backend", b)]),
-            (false, Some(b)) => text::fmt("audio.playing", &[("backend", b)]),
+            (true, Some(b)) => text::fmt("audio.muted", &[("backend", b), ("volume", &volume)]),
+            (false, Some(b)) => text::fmt("audio.playing", &[("backend", b), ("volume", &volume)]),
             _ => text::get("audio.off").to_string(),
         }
     }
@@ -422,7 +423,7 @@ impl App {
     fn event_loop(&mut self, out: &mut impl Write) -> io::Result<()> {
         let mut next_frame = Instant::now();
         loop {
-            if self.quit {
+            if self.quit || crate::TERMINATE.load(std::sync::atomic::Ordering::Relaxed) {
                 break;
             }
             let frame_dt = Duration::from_millis(1000 / self.fps_target.max(1) as u64);
@@ -869,7 +870,7 @@ impl App {
             return;
         }
         let auth = ytdlp::auth_args(&self.cfg.accounts.get(item.platform).method);
-        match Player::start(&item.url, &auth, w, h, self.fps_target, !self.cfg.mute) {
+        match Player::start(&item.url, &auth, w, h, self.fps_target) {
             Ok(p) => {
                 self.player = Some(p);
                 self.play_kind = PlayKind::Connecting;
@@ -1047,6 +1048,23 @@ impl App {
             (text::get("playback.status_playing"), LIME)
         };
         self.set_status(msg, col);
+    }
+
+    fn adjust_volume(&mut self, delta: i16) {
+        let next = (i16::from(self.cfg.clamped_volume()) + delta).clamp(0, 100) as u8;
+        self.cfg.volume = next;
+        if let Some(p) = self.player.as_ref() {
+            p.set_volume(next);
+        }
+        if let Err(e) = config::save(&self.cfg) {
+            self.set_status(text::fmt("errors.config_save", &[("error", &e)]), RED);
+            return;
+        }
+        let col = if next == 0 { YELLOW } else { CYAN };
+        self.set_status(
+            text::fmt("audio.toast_volume", &[("volume", &next.to_string())]),
+            col,
+        );
     }
 
     fn toggle_mute(&mut self) {
@@ -1227,6 +1245,8 @@ impl App {
                 );
             }
             KeyCode::Char('m') => self.toggle_mute(),
+            KeyCode::Char('+') | KeyCode::Char('=') => self.adjust_volume(5),
+            KeyCode::Char('-') | KeyCode::Char('_') => self.adjust_volume(-5),
             KeyCode::Char('r') => self.reload_real(self.platform()),
             KeyCode::Char('d') => self.load_demo(self.platform()),
             KeyCode::Char('t') => {
@@ -1537,6 +1557,24 @@ mod tests {
         app.toggle_mute();
         assert!(!app.cfg.mute);
         assert_eq!(app.audio_state(), text::get("audio.off"));
+        // A silent demo reel still reports its configured volume when a player
+        // backend is attached; with none attached the row stays "off".
+        app.cfg.volume = 60;
+        assert_eq!(app.audio_state(), text::get("audio.off"));
+    }
+
+    #[test]
+    fn volume_adjusts_clamps_and_persists() {
+        let mut app = demo_app();
+        assert_eq!(app.cfg.volume, 100);
+        app.adjust_volume(5);
+        assert_eq!(app.cfg.volume, 100, "volume clamps at 100");
+        app.adjust_volume(-55);
+        assert_eq!(app.cfg.volume, 45);
+        app.adjust_volume(-100);
+        assert_eq!(app.cfg.volume, 0, "volume clamps at 0");
+        app.adjust_volume(5);
+        assert_eq!(app.cfg.volume, 5);
     }
 
     #[test]
