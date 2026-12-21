@@ -294,7 +294,8 @@ mod tests {
     #[test]
     fn list_splits_lines() {
         let lines = list("shortcuts.keys_panel");
-        assert_eq!(lines.len(), 7);
+        assert!(lines.len() >= 8);
         assert!(lines.iter().all(|l| l.contains('|')));
+        assert!(lines.iter().any(|l| l.contains("mute")));
     }
 }

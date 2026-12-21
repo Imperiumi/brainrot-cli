@@ -1,11 +1,12 @@
-//! Live reel pipeline: `yt-dlp` resolves a direct low-res media URL (one short
+//! Live reel pipeline: `yt-dlp` resolves a direct low-res video URL (one short
 //! process, then it exits), `ffmpeg` decodes that URL to raw RGB24 at
-//! video-cell resolution → bounded channel → UI.
+//! video-cell resolution → bounded channel → UI. When audio is on, a second
+//! short yt-dlp resolve picks an audio-only format for the same reel, played
+//! through `audio.rs` (mpv or ffplay) in parallel with the video frames.
 //!
 //! Backpressure is the CPU governor: the channel holds at most two frames, so
 //! ffmpeg blocks on its stdout pipe whenever the UI is not consuming at the
-//! target fps. The decoder thread is the only extra thread and it does nothing
-//! but `read_exact` and `send`.
+//! target fps.
 
 use std::io::Read;
 use std::process::{Child, Command, Stdio};
@@ -14,6 +15,7 @@ use std::sync::mpsc::{sync_channel, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 
+use crate::audio::Audio;
 use crate::text;
 use crate::ytdlp;
 
@@ -21,21 +23,28 @@ pub enum PlayerMsg {
     Frame(Vec<u8>),
     Ended,
     Failed(String),
+    /// Non-fatal playback note, e.g. audio was requested but no track played.
+    Notice(String),
 }
 
 /// Prefer 360p mp4 (video-only is fine, terminals are muted), fall back to any
 /// progressive stream for extractors that only serve muxed formats.
 pub const FORMAT_SELECTOR: &str = "bv*[height<=360][ext=mp4]/bv*[height<=360]/b[height<=360]/bv*[height<=480][ext=mp4]/bv*[height<=480]/b[height<=480]/bv*/b*";
+/// Audio-only resolve: prefer m4a, fall back to any best audio or muxed format.
+pub const AUDIO_FORMAT_SELECTOR: &str = "ba[ext=m4a]/ba/b";
 
 struct Shared {
     pids: Mutex<Vec<u32>>,
     stop: AtomicBool,
+    paused: AtomicBool,
+    muted: AtomicBool,
 }
 
 pub struct Player {
     pub rx: Receiver<PlayerMsg>,
     shared: Arc<Shared>,
     join: Option<JoinHandle<()>>,
+    audio: Arc<Mutex<Option<Audio>>>,
 }
 
 #[cfg(unix)]
@@ -81,7 +90,16 @@ fn spawn_tracked(cmd: &mut Command, shared: &Shared) -> std::io::Result<Child> {
 impl Player {
     /// Start decoding `url` at `w`×`h` pixels (h must be even) and `fps` frames
     /// per second. `auth` is the yt-dlp login argument list for the platform.
-    pub fn start(url: &str, auth: &[String], w: u32, h: u32, fps: u8) -> Result<Player, String> {
+    /// With `want_audio` the decoder thread also resolves and starts the audio
+    /// track through mpv/ffplay; otherwise playback is silent.
+    pub fn start(
+        url: &str,
+        auth: &[String],
+        w: u32,
+        h: u32,
+        fps: u8,
+        want_audio: bool,
+    ) -> Result<Player, String> {
         if !ytdlp::has("yt-dlp") {
             return Err(text::get("dependencies.ytdlp_missing").to_string());
         }
@@ -94,19 +112,64 @@ impl Player {
         let shared = Arc::new(Shared {
             pids: Mutex::new(Vec::new()),
             stop: AtomicBool::new(false),
+            paused: AtomicBool::new(false),
+            muted: AtomicBool::new(false),
         });
+        let slot: Arc<Mutex<Option<Audio>>> = Arc::new(Mutex::new(None));
         let thread_shared = Arc::clone(&shared);
+        let thread_slot = Arc::clone(&slot);
         let url = url.to_string();
         let auth = auth.to_vec();
         let join = thread::Builder::new()
             .name("decoder".to_string())
-            .spawn(move || decoder_thread(&url, &auth, w, h, fps.clamp(4, 24), tx, thread_shared))
+            .spawn(move || {
+                decoder_thread(
+                    &url,
+                    &auth,
+                    w,
+                    h,
+                    fps.clamp(4, 24),
+                    want_audio,
+                    tx,
+                    thread_shared,
+                    thread_slot,
+                )
+            })
             .map_err(|e| text::fmt("errors.decoder_thread_spawn", &[("error", &e.to_string())]))?;
         Ok(Player {
             rx,
             shared,
             join: Some(join),
+            audio: slot,
         })
+    }
+
+    /// Pause or resume the audio player together with the frame pipeline.
+    pub fn set_paused(&self, paused: bool) {
+        self.shared.paused.store(paused, Ordering::SeqCst);
+        if let Ok(mut slot) = self.audio.lock() {
+            if let Some(a) = slot.as_mut() {
+                a.set_paused(paused);
+            }
+        }
+    }
+
+    /// Mute or unmute the audio player (the reel keeps playing).
+    pub fn set_muted(&self, muted: bool) {
+        self.shared.muted.store(muted, Ordering::SeqCst);
+        if let Ok(mut slot) = self.audio.lock() {
+            if let Some(a) = slot.as_mut() {
+                a.set_muted(muted);
+            }
+        }
+    }
+
+    /// Name of the audio player currently attached ("mpv" / "ffplay"), if any.
+    pub fn audio_backend(&self) -> Option<&'static str> {
+        self.audio
+            .lock()
+            .ok()
+            .and_then(|slot| slot.as_ref().map(|a| a.backend()))
     }
 }
 
@@ -127,6 +190,15 @@ impl Drop for Player {
 /// prints `url` and `http_headers` JSON, and exits — its Python process is not
 /// kept alive for the length of playback.
 fn resolve(url: &str, auth: &[String], shared: &Arc<Shared>) -> Result<(String, String), String> {
+    resolve_format(url, auth, shared, FORMAT_SELECTOR)
+}
+
+fn resolve_format(
+    url: &str,
+    auth: &[String],
+    shared: &Arc<Shared>,
+    selector: &str,
+) -> Result<(String, String), String> {
     let mut yt = Command::new("yt-dlp");
     yt.args(ytdlp::base_args());
     yt.args(auth);
@@ -135,7 +207,7 @@ fn resolve(url: &str, auth: &[String], shared: &Arc<Shared>) -> Result<(String, 
         "--quiet",
         "--no-progress",
         "-f",
-        FORMAT_SELECTOR,
+        selector,
         "--print",
         "%(url)s",
         "--print",
@@ -244,14 +316,17 @@ fn build_headers(json: &str) -> String {
     out
 }
 
+#[allow(clippy::too_many_arguments)]
 fn decoder_thread(
     url: &str,
     auth: &[String],
     w: u32,
     h: u32,
     fps: u8,
+    want_audio: bool,
     tx: SyncSender<PlayerMsg>,
     shared: Arc<Shared>,
+    slot: Arc<Mutex<Option<Audio>>>,
 ) {
     let fail = |tx: &SyncSender<PlayerMsg>, msg: String| {
         let _ = tx.send(PlayerMsg::Failed(msg));
@@ -266,6 +341,28 @@ fn decoder_thread(
             }
             return;
         }
+    };
+    if shared.stop.load(Ordering::SeqCst) {
+        return;
+    }
+
+    // Stage 1b: optional audio-only resolve. A failure here is not fatal — the
+    // video plays silent and the UI shows a note.
+    let audio_track = if want_audio {
+        match resolve_format(url, auth, &shared, AUDIO_FORMAT_SELECTOR) {
+            Ok((a_url, a_headers)) => Some((a_url, a_headers)),
+            Err(e) => {
+                if !shared.stop.load(Ordering::SeqCst) {
+                    let _ = tx.send(PlayerMsg::Notice(text::fmt(
+                        "audio.resolve_failed",
+                        &[("error", &e)],
+                    )));
+                }
+                None
+            }
+        }
+    } else {
+        None
     };
     if shared.stop.load(Ordering::SeqCst) {
         return;
@@ -315,6 +412,26 @@ fn decoder_thread(
         fail(&tx, text::get("errors.ffmpeg_stdout").to_string());
         return;
     };
+
+    // Stage 3: audio player, if an audio URL was resolved. Starts paused/muted
+    // to match whatever the UI did while the reel was connecting.
+    if let Some((a_url, a_headers)) = audio_track {
+        let muted = shared.muted.load(Ordering::SeqCst);
+        let paused = shared.paused.load(Ordering::SeqCst);
+        match Audio::start(&a_url, &a_headers, muted, paused) {
+            Ok(a) => {
+                if let Ok(mut guard) = slot.lock() {
+                    *guard = Some(a);
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(PlayerMsg::Notice(text::fmt(
+                    "audio.unavailable",
+                    &[("error", &e)],
+                )));
+            }
+        }
+    }
 
     let n = (w as usize) * (h as usize) * 3;
     let mut frames: u64 = 0;
@@ -366,6 +483,12 @@ mod tests {
         assert_eq!(h.matches("\r\n").count(), 2);
         assert_eq!(build_headers("not json"), "");
         assert_eq!(build_headers(r#"{"A":"line\nbreak"}"#), "A: linebreak\r\n");
+    }
+
+    #[test]
+    fn audio_selector_prefers_m4a_then_falls_back() {
+        assert_eq!(AUDIO_FORMAT_SELECTOR, "ba[ext=m4a]/ba/b");
+        assert!(FORMAT_SELECTOR.contains("bv*[height<=360]"));
     }
 
     #[test]

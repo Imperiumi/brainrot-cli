@@ -2,6 +2,7 @@
 //! and Instagram Reels. Rust + crossterm + serde_json, external yt-dlp/ffmpeg.
 
 mod app;
+mod audio;
 mod config;
 mod feed;
 mod player;
@@ -24,6 +25,7 @@ struct Cli {
     version: bool,
     check: bool,
     demo: bool,
+    mute: bool,
     platform: Option<Platform>,
     fps: Option<u8>,
     target: Option<String>,
@@ -45,6 +47,7 @@ fn parse_args(args: &[String]) -> Result<Cli, String> {
             "-V" | "--version" => cli.version = true,
             "--check" => cli.check = true,
             "--demo" => cli.demo = true,
+            "--mute" => cli.mute = true,
             "-p" | "--platform" => {
                 let v = take_value("--platform")?;
                 cli.platform = Some(
@@ -133,6 +136,13 @@ fn print_check(platform_override: Option<Platform>) -> ExitCode {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|| text::get("cli.node_missing").into())
     );
+    let audio_line = match audio::backend() {
+        Some(name) => ytdlp::which(name)
+            .map(|p| p.display().to_string())
+            .unwrap_or_else(|| name.to_string()),
+        None => text::get("cli.audio_none").to_string(),
+    };
+    println!("{:<14}: {}", text::get("cli.check_audio"), audio_line);
     println!(
         "{:<14}: {}",
         text::get("cli.check_rss"),
@@ -213,6 +223,9 @@ fn main() -> ExitCode {
     if let Some(t) = &cli.target {
         let p = cli.platform.unwrap_or(cfg.platform);
         cfg.targets.set(p, t.clone());
+    }
+    if cli.mute {
+        cfg.mute = true;
     }
     let app = App::new(cfg, cli.platform, cli.demo);
     match app.run() {

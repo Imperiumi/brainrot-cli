@@ -1,8 +1,8 @@
 # brainrot-cli
 
 a short-form content scroller that lives in the terminal — TikTok, YouTube Shorts
-and Instagram Reels. scroll with the mouse wheel or the arrow keys. written in
-Rust with `crossterm` + `serde_json` + `toml`.
+and Instagram Reels, with sound. scroll with the mouse wheel or the arrow keys.
+written in Rust with `crossterm` + `serde_json` + `toml`.
 
 measured on the release build (Linux, 116×34 terminal):
 
@@ -19,9 +19,9 @@ measured on the release build (Linux, 116×34 terminal):
 
 three ways in: the one-line installer (linux, macOS, windows), a manual build
 from source, or a plain `cargo build` if you already have the toolchain.
-the installers pull in everything the app needs — `yt-dlp`, `ffmpeg`, `node`,
-and the Rust toolchain if it is missing — then build from source and install
-the binary plus `texts.toml`.
+the installers pull in everything the app needs — `yt-dlp`, `ffmpeg`, `mpv`,
+`node`, and the Rust toolchain if it is missing — then build from source and
+install the binary plus `texts.toml`.
 
 ### linux
 
@@ -35,11 +35,11 @@ curl -fsSL https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install
 
 ```sh
 # 1. dependencies — use whichever package manager you have
-sudo apt-get install -y yt-dlp ffmpeg nodejs build-essential   # debian / ubuntu
-sudo dnf install -y yt-dlp ffmpeg nodejs gcc                   # fedora / rhel
-sudo pacman -S --needed yt-dlp ffmpeg nodejs base-devel        # arch / cachyos
-sudo zypper install -y yt-dlp ffmpeg nodejs gcc                # opensuse
-sudo apk add yt-dlp ffmpeg nodejs build-base                   # alpine
+sudo apt-get install -y yt-dlp ffmpeg mpv nodejs build-essential   # debian / ubuntu
+sudo dnf install -y yt-dlp ffmpeg mpv nodejs gcc                   # fedora / rhel
+sudo pacman -S --needed yt-dlp ffmpeg mpv nodejs base-devel        # arch / cachyos
+sudo zypper install -y yt-dlp ffmpeg mpv nodejs gcc                # opensuse
+sudo apk add yt-dlp ffmpeg mpv nodejs build-base                   # alpine
 
 # 2. rust toolchain, if you don't have cargo yet
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -55,7 +55,8 @@ install -Dm644 texts.toml "${XDG_CONFIG_HOME:-$HOME/.config}/brainrot/texts.toml
 
 the installer detects apt-get, dnf, pacman, zypper or apk and does all of the
 above for you. if your package manager has no yt-dlp package it downloads the
-official standalone release binary into `~/.local/bin`.
+official standalone release binary into `~/.local/bin`. mpv is installed for
+audio; if that fails, ffplay (shipped with ffmpeg) takes over.
 
 ### macOS
 
@@ -70,7 +71,7 @@ curl -fsSL https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install
 ```sh
 # 1. dependencies (Homebrew) + xcode command line tools for the C linker
 xcode-select --install
-brew install yt-dlp ffmpeg node
+brew install yt-dlp ffmpeg mpv node
 
 # 2. rust toolchain, if you don't have cargo yet
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
@@ -102,6 +103,7 @@ irm https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install.ps1 | 
 winget install --id Gyan.FFmpeg --exact
 winget install --id yt-dlp.yt-dlp --exact
 winget install --id OpenJS.NodeJS.LTS --exact
+winget install --id mpv-player.mpv-CI.MSVC --exact   # or mpv-player.mpv
 
 # rust needs the MSVC build tools once
 winget install --id Microsoft.VisualStudio.2022.BuildTools --exact
@@ -118,9 +120,11 @@ copy texts.toml "$env:APPDATA\brainrot\texts.toml"
 # add %LOCALAPPDATA%\Programs\brainrot to your user PATH, then open a new terminal
 ```
 
-the installer uses winget for `ffmpeg`, `yt-dlp` and `node` (package ids
-`Gyan.FFmpeg`, `yt-dlp.yt-dlp`, `OpenJS.NodeJS.LTS`), installs Rust via rustup
-if needed, and adds the install directory to your user PATH.
+the installer uses winget for `ffmpeg`, `yt-dlp`, `node` and `mpv` (package ids
+`Gyan.FFmpeg`, `yt-dlp.yt-dlp`, `OpenJS.NodeJS.LTS`, and `mpv-player.mpv-CI.MSVC`
+or `mpv-player.mpv`), installs Rust via rustup if needed, and adds the install
+directory to your user PATH. ffmpeg's `ffplay` works as an audio fallback if
+mpv is not available.
 
 ### install locations
 
@@ -148,6 +152,7 @@ cloning `main`.
 ```
 feed:    yt-dlp --flat-playlist --dump-single-json <platform url>       → item list
 resolve: yt-dlp -f <≤360p> --print url --print http_headers <reel url>  → direct media URL + headers
+audio:   yt-dlp -f <ba[ext=m4a]/ba/b> --print url --print http_headers  → audio URL → mpv / ffplay
 play:    ffmpeg -headers … -i <media URL> -f rawvideo rgb24 pipe:1      → frames
 render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flush per frame
 ```
@@ -166,6 +171,15 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
   login missing, extractor changed) switches to an in-process procedural reel —
   plasma, orbiting blobs, glitch bursts, all seeded from the reel id. the scroll
   never stalls. the same generator powers the built-in demo feed (`d` / `--demo`).
+- **audio is a separate player process.** when a live reel connects, a second
+  short yt-dlp resolve picks an audio-only format for the same reel, played by
+  `mpv` (preferred: paused, muted and stopped over its JSON IPC socket) or
+  `ffplay` (fallback, ships with ffmpeg: pause stops it, resume restarts it at
+  the paused position). playback is muted by default only if you muted it; `m`
+  toggles mute and the choice is saved in config. `--mute` starts muted. reels
+  with no audio track, the sim fallback and the demo feed stay silent. audio is
+  best-effort: if the audio resolve or player fails, video still plays and a
+  status note explains why.
 - **metadata is lazy and sequential.** flat playlist entries often carry only id
   + title; once a reel starts, one worker thread asks yt-dlp for
   author/length/views/likes for the playing reel and the next few in up next,
@@ -179,7 +193,9 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
 | tool | role | needed for |
 |---|---|---|
 | `yt-dlp` | feed listing, stream extraction, login probe | live feeds |
-| `ffmpeg` | decode raw RGB frames | live playback |
+| `ffmpeg` | decode raw RGB frames to the terminal | live playback |
+| `mpv` | play the audio track (paused/muted over IPC) | live sound — preferred |
+| `ffplay` | audio fallback, ships with `ffmpeg` | live sound — fallback |
 | `node` | yt-dlp's JS challenge runtime on YouTube | most YouTube streams |
 
 the install scripts set these up automatically. running a manual build, install
@@ -205,7 +221,7 @@ brainrot --help
 ```
 
 options: `-p/--platform youtube|tiktok|instagram`, `--demo`, `--fps 4-24`
-(default 12), `--target <tag|@handle|url>`, `--check`, `-h`, `-V`.
+(default 12), `--target <tag|@handle|url>`, `--mute`, `--check`, `-h`, `-V`.
 
 ## keys
 
@@ -216,6 +232,7 @@ options: `-p/--platform youtube|tiktok|instagram`, `--demo`, `--fps 4-24`
 | `←` `→` / `Tab` `Shift-Tab` / `1` `2` `3` | switch platform (YouTube / TikTok / Instagram) |
 | `space` | pause / resume; replays when a clip ended |
 | `a` | toggle autoplay (advance when a reel ends) |
+| `m` | mute / unmute audio (persisted) |
 | `f` | like / unlike (persisted) |
 | `b` | bookmark / unbookmark (persisted with URL) |
 | `o` | open the current reel in the desktop browser |
@@ -274,6 +291,7 @@ a corrupt file is renamed to `config.json.bak` and defaults are used.
   "platform": "youtube",
   "fps": 12,
   "autoplay": true,
+  "mute": false,
   "targets": { "youtube": "brainrot", "tiktok": "brainrot", "instagram": "brainrot" },
   "accounts": {
     "youtube":   { "method": { "kind": "none" }, "verified": false, "note": "" },
@@ -317,6 +335,7 @@ src/config.rs  config, Platform, LoginMethod, targets, saved items, atomic 0600 
 src/feed.rs    feed URLs, yt-dlp JSON parsing, demo feeds
 src/ytdlp.rs   tool lookup, auth/base args, timeout runner, login probe, metadata, RSS
 src/player.rs  yt-dlp resolve → ffmpeg decode pipeline, bounded frame channel, process-group teardown
+src/audio.rs   mpv (IPC: pause/mute/quit) and ffplay (restart-at-position) audio players
 src/sim.rs     procedural reel renderer (sim fallback + demo)
 src/render.rs  RGB cell buffer, half-block blitter, row-diff ANSI flush
 src/width.rs   display-width, ellipsize, word-wrap
@@ -334,7 +353,8 @@ install.ps1    windows installer (winget deps + build + install)
 cargo test
 ```
 
-44 unit tests cover text-store loading/overlay/fallback/placeholders, URL
+49 unit tests cover text-store loading/overlay/fallback/placeholders, audio
+format selection / IPC path / header joining / mute state, URL
 building, feed JSON parsing (including malformed input), width/ellipsize/wrap,
 cell diffing and wide-char overwrite, half-block blitting, sim
 determinism/termination, auth-arg mapping, metadata parsing, process timeout
@@ -350,7 +370,10 @@ summaries, config defaults and layout bounds.
   browser cookies, a cookies file or credentials the probe goes through if
   yt-dlp's extractor works for that account; otherwise use `d`/`--demo` or
   point the target at a working URL.
-- video is muted — terminals have no audio path here.
+- audio goes through an external player (`mpv`, else `ffplay`); with neither
+  installed the app runs silent and the vitals panel shows `audio off`. pause
+  and mute are instant with mpv; the ffplay fallback restarts at the paused
+  position on resume, so sync can drift by a fraction of a second.
 - truecolor (24-bit) terminal required for video colours; block characters
   need a font with `▀ ━ │ ╭ ╮`.
 - the half-block stage caps at 72 columns × 64 rows (128 px tall) to bound CPU.

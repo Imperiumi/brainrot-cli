@@ -311,6 +311,9 @@ pub struct Config {
     pub fps: u8,
     #[serde(default = "default_true")]
     pub autoplay: bool,
+    /// Keep the audio player muted (the reel still streams video + audio).
+    #[serde(default)]
+    pub mute: bool,
     #[serde(default)]
     pub targets: Targets,
     #[serde(default)]
@@ -328,6 +331,7 @@ impl Default for Config {
             platform: Platform::Youtube,
             fps: 12,
             autoplay: true,
+            mute: false,
             targets: Targets::default(),
             accounts: Accounts::default(),
             liked: Vec::new(),
@@ -432,6 +436,7 @@ mod tests {
         assert_eq!(c.platform, Platform::Youtube);
         assert_eq!(c.fps, 12);
         assert!(c.autoplay);
+        assert!(!c.mute);
         assert_eq!(c.targets.youtube, "brainrot");
         assert_eq!(c.targets.tiktok, "brainrot");
         assert_eq!(c.targets.instagram, "brainrot");
@@ -442,6 +447,7 @@ mod tests {
         let c: Config = serde_json::from_str(r#"{"platform":"tiktok"}"#).unwrap();
         assert_eq!(c.platform, Platform::Tiktok);
         assert_eq!(c.fps, 12);
+        assert!(!c.mute);
         assert!(c.accounts.tiktok.method.is_none());
     }
 

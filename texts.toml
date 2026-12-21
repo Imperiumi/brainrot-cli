@@ -51,6 +51,7 @@ vitals = "VITALS"
 vital_rss = "rss"
 vital_fps = "fps"
 vital_mode = "mode"
+vital_audio = "audio"
 vital_uptime = "uptime"
 keys = "KEYS"
 toast_unliked = "unliked"
@@ -98,8 +99,8 @@ item_title = "{n}. {title}"
 item_sub = "   {author} · {duration}"
 
 [shortcuts]
-footer_wide = " ↑↓ wheel scroll · ←→ / tab platform · 1-3 jump · space pause · a autoplay · f like · b save · l login · r reload · t target · d demo · o open · ? help · q quit "
-footer_medium = " ↑↓ wheel · ←→ platform · space pause · a autoplay · f like · b save · l login · r reload · d demo · ? help · q quit "
+footer_wide = " ↑↓ wheel scroll · ←→ / tab platform · 1-3 jump · space pause · a autoplay · m mute · f like · b save · l login · r reload · t target · d demo · o open · ? help · q quit "
+footer_medium = " ↑↓ wheel · ←→ platform · space pause · a autoplay · m mute · f like · b save · l login · r reload · d demo · ? help · q quit "
 footer_narrow = " ↑↓ wheel · ←→ plat · space · l login · d demo · ? help · q quit "
 tips = [
   "d|demo feed",
@@ -112,6 +113,7 @@ keys_panel = [
   "←→ tab|platform",
   "space|pause",
   "a|autoplay",
+  "m|mute",
   "f / b|like / save",
   "l|login",
   "?|help",
@@ -207,9 +209,21 @@ unknown_argument = "unknown argument '{argument}'"
 terminal = "terminal error: {error}"
 texts_unreadable = "texts.toml unreadable ({error}); using built-in defaults"
 
+[audio]
+resolve_failed = "audio unavailable ({error}) — video only"
+unavailable = "no audio — {error}"
+toast_on = "sound on"
+toast_off = "muted"
+off = "off"
+muted = "muted · {backend}"
+playing = "{backend}"
+no_player = "none (optional — install mpv or ffplay)"
+no_player_toast = "no audio player — install mpv or ffplay"
+
 [dependencies]
 ytdlp_missing = "yt-dlp not found in PATH"
 ffmpeg_missing = "ffmpeg not found in PATH"
+audio_missing = "no audio player found (install mpv or ffplay)"
 
 [demo]
 youtube_1_title = "your brain after fourteen seconds of this"
@@ -267,7 +281,9 @@ lines = [
   "SCROLL    ↑ ↓  k j  PgUp PgDn  Home End  g G",
   "          mouse wheel · ← → scroll wheel also switches platform",
   "PLATFORM  ← →  Tab  Shift-Tab  1 2 3",
-  "PLAYBACK  space pause/replay · a autoplay",
+  "PLAYBACK  space pause/replay · a autoplay · m mute",
+  "AUDIO     live reels stream sound through mpv (preferred) or",
+  "          ffplay; mute is remembered in config",
   "FEED      r reload · t target (tag, @handle, or URL)",
   "          d demo feed — 8 procedural reels per platform",
   "ACCOUNT   l login manager (browser cookies, cookies.txt,",
@@ -295,6 +311,7 @@ OPTIONS:
         --demo                                  start on the built-in demo feed, no network
         --fps <4-24>                            decode and render frame rate (default 12)
         --target <tag|@handle|url>              feed target for the starting platform
+        --mute                                  start with audio muted (m toggles in app)
         --check                                 print environment status and exit
     -h, --help                                  show this help
     -V, --version                               show version
@@ -308,11 +325,13 @@ KEYS (in app):
     PgUp PgDn Home End g G    jump                space               pause / replay
     l  login manager          t  feed target      r  reload feed      d  demo feed
     f  like                   b  bookmark         o  open in browser  a  autoplay
-    ?  help                   q / Esc  quit
+    m  mute / unmute          ?  help             q / Esc  quit
 
 EXTERNAL TOOLS:
     yt-dlp  resolves feeds and streams a ≤360p reel   (needed for live feeds)
     ffmpeg  decodes the stream to raw RGB frames      (needed for live playback)
+    mpv     plays the audio track                     (preferred audio player)
+    ffplay  audio fallback, ships with ffmpeg
     node    optional JS runtime for yt-dlp's YouTube challenges
 """
 version_line = "{name} {version}"
@@ -323,6 +342,8 @@ check_target = "target"
 check_ytdlp = "yt-dlp"
 check_ffmpeg = "ffmpeg"
 check_node = "node"
+check_audio = "audio"
+audio_none = "none (optional — install mpv or ffplay)"
 check_rss = "rss"
 check_warning = "warning"
 check_hint = "hint"

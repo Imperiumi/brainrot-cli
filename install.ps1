@@ -1,7 +1,7 @@
 # brainrot installer for Windows (PowerShell 5.1+).
 #
-# Installs the runtime dependencies (yt-dlp, ffmpeg, node) through winget, the
-# Rust toolchain through rustup if missing, builds from source, and installs
+# Installs the runtime dependencies (yt-dlp, ffmpeg, mpv, node) through winget,
+# the Rust toolchain through rustup if missing, builds from source, and installs
 # the binary plus texts.toml into %LOCALAPPDATA%\Programs\brainrot.
 #
 # Usage:
@@ -48,6 +48,15 @@ function Install-Deps {
 
     if (-not (Have 'node')) { Install-WingetPackage 'OpenJS.NodeJS.LTS' 'node' | Out-Null }
     else { Say 'node already installed' }
+
+    if (-not (Have 'mpv')) {
+        # winget has no single canonical mpv id; try the common ones in order.
+        $installed = $false
+        foreach ($id in @('mpv-player.mpv-CI.MSVC', 'mpv-player.mpv')) {
+            if (Install-WingetPackage $id 'mpv') { $installed = $true; break }
+        }
+        if (-not $installed) { Warn 'could not install mpv - audio falls back to ffplay if available' }
+    } else { Say 'mpv already installed' }
 }
 
 function Install-Rust {

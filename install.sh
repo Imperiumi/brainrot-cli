@@ -1,8 +1,8 @@
 #!/bin/sh
 # brainrot installer for Linux and macOS.
 #
-# Installs the runtime dependencies (yt-dlp, ffmpeg, node), the Rust toolchain
-# if missing, builds from source, and installs the binary plus texts.toml.
+# Installs the runtime dependencies (yt-dlp, ffmpeg, mpv, node), the Rust
+# toolchain if missing, builds from source, and installs the binary + texts.toml.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install.sh | sh
@@ -124,6 +124,13 @@ install_deps() {
     else
         say "installing node"
         pkg_install nodejs || warn "could not install node — optional, helps yt-dlp solve YouTube challenges"
+    fi
+
+    if have mpv; then
+        say "mpv already installed"
+    else
+        say "installing mpv (audio player)"
+        pkg_install mpv || warn "could not install mpv — audio falls back to ffplay (ships with ffmpeg)"
     fi
 
     if have yt-dlp; then

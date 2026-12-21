@@ -456,6 +456,7 @@ impl App {
             }
         };
         let up = fmt_time(self.started.elapsed().as_secs_f64());
+        let audio_state = self.audio_state();
         let rows = [
             (text::get("sidebar.vital_rss"), rss),
             (
@@ -463,6 +464,7 @@ impl App {
                 format!("{}/{}", self.fps_shown, self.fps_target),
             ),
             (text::get("sidebar.vital_mode"), mode.to_string()),
+            (text::get("sidebar.vital_audio"), audio_state),
             (text::get("sidebar.vital_uptime"), up),
         ];
         for (k, v) in rows {

@@ -291,6 +291,17 @@ impl App {
         Platform::from_index(self.platform_idx)
     }
 
+    /// Audio state label for the vitals panel: off when muted or silent, else
+    /// the player name (mpv / ffplay) once one is attached.
+    pub fn audio_state(&self) -> String {
+        let backend = self.player.as_ref().and_then(|p| p.audio_backend());
+        match (self.cfg.mute, backend) {
+            (true, Some(b)) => text::fmt("audio.muted", &[("backend", b)]),
+            (false, Some(b)) => text::fmt("audio.playing", &[("backend", b)]),
+            _ => text::get("audio.off").to_string(),
+        }
+    }
+
     pub fn current_item(&self) -> Option<&Item> {
         let fs = &self.feeds[self.platform_idx];
         fs.items.get(fs.selected)
@@ -858,7 +869,7 @@ impl App {
             return;
         }
         let auth = ytdlp::auth_args(&self.cfg.accounts.get(item.platform).method);
-        match Player::start(&item.url, &auth, w, h, self.fps_target) {
+        match Player::start(&item.url, &auth, w, h, self.fps_target, !self.cfg.mute) {
             Ok(p) => {
                 self.player = Some(p);
                 self.play_kind = PlayKind::Connecting;
@@ -899,6 +910,7 @@ impl App {
         let mut changed = false;
         let dt = 1.0 / self.fps_target.max(1) as f32;
         let mut failed: Option<String> = None;
+        let mut notice: Option<String> = None;
         let mut ended = false;
         if let Some(p) = self.player.as_ref() {
             loop {
@@ -917,6 +929,9 @@ impl App {
                         failed = Some(e);
                         break;
                     }
+                    Ok(PlayerMsg::Notice(n)) => {
+                        notice = Some(n);
+                    }
                     Err(TryRecvError::Empty) => break,
                     Err(TryRecvError::Disconnected) => {
                         if self.play_kind == PlayKind::Connecting {
@@ -926,6 +941,9 @@ impl App {
                     }
                 }
             }
+        }
+        if let Some(n) = notice {
+            self.set_status(n, YELLOW);
         }
         if let Some(e) = failed {
             if let Some(item) = self.current_item().cloned() {
@@ -1020,12 +1038,46 @@ impl App {
             return;
         }
         self.paused = !self.paused;
+        if let Some(p) = self.player.as_ref() {
+            p.set_paused(self.paused);
+        }
         let (msg, col) = if self.paused {
             (text::get("playback.status_paused_toast"), YELLOW)
         } else {
             (text::get("playback.status_playing"), LIME)
         };
         self.set_status(msg, col);
+    }
+
+    fn toggle_mute(&mut self) {
+        self.cfg.mute = !self.cfg.mute;
+        let muted = self.cfg.mute;
+        if let Some(p) = self.player.as_ref() {
+            p.set_muted(muted);
+        }
+        if let Err(e) = config::save(&self.cfg) {
+            self.set_status(text::fmt("errors.config_save", &[("error", &e)]), RED);
+            return;
+        }
+        if muted {
+            self.set_status(text::get("audio.toast_off"), YELLOW);
+        } else if self.play_kind == PlayKind::Live
+            || self.play_kind == PlayKind::Connecting
+            || self.player.is_some()
+        {
+            let has_audio = self
+                .player
+                .as_ref()
+                .map(|p| p.audio_backend().is_some())
+                .unwrap_or(false);
+            if has_audio {
+                self.set_status(text::get("audio.toast_on"), LIME);
+            } else {
+                self.set_status(text::get("audio.no_player_toast"), YELLOW);
+            }
+        } else {
+            self.set_status(text::get("audio.toast_on"), LIME);
+        }
     }
 
     fn toggle_like(&mut self) {
@@ -1174,6 +1226,7 @@ impl App {
                     CYAN,
                 );
             }
+            KeyCode::Char('m') => self.toggle_mute(),
             KeyCode::Char('r') => self.reload_real(self.platform()),
             KeyCode::Char('d') => self.load_demo(self.platform()),
             KeyCode::Char('t') => {
@@ -1471,6 +1524,19 @@ mod tests {
         assert!(app.cfg.bookmarks.iter().any(|b| b.id == id));
         app.toggle_bookmark();
         assert!(!app.cfg.bookmarks.iter().any(|b| b.id == id));
+    }
+
+    #[test]
+    fn mute_toggles_and_reflects_in_audio_state() {
+        let mut app = demo_app();
+        assert!(!app.cfg.mute);
+        assert_eq!(app.audio_state(), text::get("audio.off"));
+        app.toggle_mute();
+        assert!(app.cfg.mute);
+        assert_eq!(app.audio_state(), text::get("audio.off"));
+        app.toggle_mute();
+        assert!(!app.cfg.mute);
+        assert_eq!(app.audio_state(), text::get("audio.off"));
     }
 
     #[test]
