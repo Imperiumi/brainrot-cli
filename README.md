@@ -46,6 +46,34 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
   reel; `a` toggles it. With it off the clip stops on its last frame
   (`ENDED — space replays`).
 
+## Install
+
+Linux and macOS:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/Imperiumi/brainrot-cli/main/install.ps1 | iex
+```
+
+The installers pull in everything the app needs — `yt-dlp`, `ffmpeg`, `node`,
+and the Rust toolchain if it is missing — then build from source and install
+the binary plus `texts.toml`. On Linux they detect apt, dnf, pacman, zypper or
+apk; on macOS they use Homebrew, falling back to the standalone yt-dlp binary
+if no package has it; on Windows they use winget (and the MSVC Build Tools if
+needed for Rust). The binary lands in `~/.local/bin` on Unix and
+`%LOCALAPPDATA%\Programs\brainrot` on Windows, with `texts.toml` seeded into
+the config directory so it stays editable.
+
+Useful overrides: `BRAINROT_BIN_DIR` / `BRAINROT_INSTALL_DIR`,
+`BRAINROT_CONFIG_DIR`, `BRAINROT_SKIP_DEPS=1` (skip dependency install),
+`BRAINROT_REPO_URL`. Running the script from inside a checkout builds that
+checkout instead of cloning `main`.
+
 ## Requirements
 
 | tool | role | needed for |
@@ -54,7 +82,9 @@ render:  cell buffer, '▀' half-blocks (fg = top pixel, bg = bottom), diff-flus
 | `ffmpeg` | decode raw RGB frames | live playback |
 | `node` | yt-dlp's JS challenge runtime on YouTube | most YouTube streams |
 
-The demo feed and the sim fallback need none of them.
+The install scripts set these up automatically. Running from a manual build,
+install them with your package manager (or skip them: the demo feed and the
+sim fallback need none of them).
 
 ## Build
 
@@ -167,8 +197,9 @@ restart; no rebuild needed. Lookup order:
 
 1. `BRAINROT_TEXTS` (explicit file path)
 2. `./texts.toml` in the working directory
-3. `texts.toml` next to the binary
-4. the copy embedded in the binary (fallback for missing files and missing keys)
+3. `<config dir>/brainrot/texts.toml` — the editable copy seeded by the installer
+4. `texts.toml` next to the binary
+5. the copy embedded in the binary (fallback for missing files and missing keys)
 
 Strings use `{name}` placeholders (`{platform}`, `{error}`, `{elapsed}`…). A
 malformed or unreadable override falls back to the embedded copy and prints a
@@ -191,6 +222,8 @@ src/app.rs     state machine: input, playback, feed workers, login manager
 src/ui.rs      header, panels, video stage, caption, progress, overlays
 src/text.rs    texts.toml loader, embedded fallback, placeholder rendering
 texts.toml     all user-facing copy
+install.sh     Linux/macOS installer (deps + build + install)
+install.ps1    Windows installer (winget deps + build + install)
 ```
 
 ## Tests

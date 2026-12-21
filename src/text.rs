@@ -5,7 +5,8 @@
 //! Lookup order for the file:
 //!   1. `BRAINROT_TEXTS` environment variable (explicit path)
 //!   2. `./texts.toml` in the working directory
-//!   3. `texts.toml` next to the executable
+//!   3. `<config dir>/brainrot/texts.toml` (the editable installed copy)
+//!   4. `texts.toml` next to the executable
 //!
 //! A missing file is silent (embedded defaults apply). A file that cannot be
 //! read or parsed falls back to the embedded defaults and records a warning.
@@ -112,14 +113,18 @@ fn env_texts_path() -> Option<PathBuf> {
 }
 
 fn candidate_paths() -> Vec<PathBuf> {
-    let mut paths = Vec::new();
-    paths.push(PathBuf::from("texts.toml"));
+    let mut paths = vec![PathBuf::from("texts.toml")];
+    let mut push_unique = |path: PathBuf| {
+        if !paths.contains(&path) {
+            paths.push(path);
+        }
+    };
+    if let Some(config_dir) = dirs::config_dir() {
+        push_unique(config_dir.join("brainrot").join("texts.toml"));
+    }
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
-            let next_to_exe = dir.join("texts.toml");
-            if !paths.contains(&next_to_exe) {
-                paths.push(next_to_exe);
-            }
+            push_unique(dir.join("texts.toml"));
         }
     }
     paths
